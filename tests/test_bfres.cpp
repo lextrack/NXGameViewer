@@ -1,8 +1,12 @@
 #include "models/animationsearch.h"
+#include "models/animationpose.h"
 #include "models/bfresreader.h"
 #include "models/gltfwriter.h"
 #include "core/registry.h"
 #include "sample_bfres.h"
+#include "sample_switchmeta.h"
+#include "models/mcpkreader.h"
+#include "archives/compress.h"
 #include "textures/texturesearch.h"
 
 #include <QFile>
@@ -49,6 +53,24 @@ class TestBfres : public QObject
     Q_OBJECT
 
 private slots:
+    void meshPackagePreviewUsesNamedCompanion()
+    {
+        QTemporaryDir dir;
+        const QString base = dir.filePath("test.bfres.");
+        QString error;
+        QVERIFY(writeFile(base + "mc", samplemeta::mcpk()));
+        const auto doc = McpkReader().read(base + "mc", &error);
+        QVERIFY(doc);
+        McpkReader::addPreview(*doc, base + "mc");
+        QVERIFY(!modelOf(*doc));
+        const auto packed = compressZstd(samplebfres::make(), 3, false, &error);
+        QVERIFY(packed && writeFile(base + "zs", *packed));
+        McpkReader::addPreview(*doc, base + "mc");
+        QVERIFY(modelOf(*doc));
+        QVERIFY(doc->tables.back()->description().contains("test.bfres.zs"));
+        QCOMPARE(modelOf(*doc)->sourcePath, base + "zs");
+    }
+
     void readsTheModelAndItsTables()
     {
         QString error;
@@ -115,6 +137,106 @@ private slots:
         QCOMPARE(images[size_t(albedo)]->width, 8);
         QCOMPARE(uchar(images[size_t(albedo)]->rgba[0]), uchar(200));
         QCOMPARE(missing, QStringList{"tex_Nrm"});
+    }
+
+    void resolvesSurfaceTextures()
+    {
+        for (const QByteArray &suffix : {QByteArray("_Rgh"), QByteArray("_Mtl"), QByteArray("_AO")}) {
+            const auto doc = BfresReader().readBytes(samplebfres::make(false, false, "cloth" + suffix), {}, nullptr);
+            QVERIFY(doc);
+            const auto model = modelOf(*doc);
+            QVERIFY(model);
+            const auto &m = model->materials.front();
+            QCOMPARE(m.baseColorTexture, -1);
+            const int index = suffix == "_AO" ? m.occlusionTexture : suffix == "_Mtl" ? m.metallicTexture : m.roughnessTexture;
+            QVERIFY(index >= 0);
+            QCOMPARE(model->textures.at(size_t(index)).name, QString::fromLatin1("cloth" + suffix));
+        }
+    }
+
+    void exportsSurfaceMaps()
+    {
+        const auto doc = BfresReader().readBytes(samplebfres::make(), {}, nullptr);
+        Model3D model = *modelOf(*doc);
+        auto &m = model.materials.front();
+        m.normalTexture = m.baseColorTexture = -1;
+        m.metallicTexture = 0;
+        m.roughnessTexture = 1;
+        m.occlusionTexture = 0;
+        m.emissionTexture = 1;
+        model.textures[1].wrapV = 0;
+        auto pixel = [](char value) {
+            return std::make_shared<Image>(Image{1, 1, QByteArray(4, value)});
+        };
+        const auto glb = writeGlb(model, {pixel(56), pixel(97)});
+        const auto material = glbJson(glb)["materials"].toArray().first().toObject();
+        const auto pbr = material["pbrMetallicRoughness"].toObject();
+        QCOMPARE(pbr["metallicFactor"].toDouble(), 1.0);
+        QVERIFY(pbr.contains("metallicRoughnessTexture"));
+        QVERIFY(material.contains("occlusionTexture"));
+        QVERIFY(material.contains("emissiveTexture"));
+        QVERIFY(glb.contains(encodePng({1, 1, QByteArray::fromHex("ff6138ff")})));
+    }
+
+    void animatesMixedRotationTracks()
+    {
+        auto data = samplebfres::makeV10();
+        auto ptr = [&](qsizetype at) { return qsizetype(qFromLittleEndian<quint64>(data.constData() + at)); };
+        const auto clip = ptr(0x58);
+        const auto bone = ptr(clip + 0x28);
+        const auto curve = ptr(bone + 8);
+        qToLittleEndian<quint32>(0x2200, data.data() + clip + 4);
+        const auto model = modelOf(*BfresReader().readBytes(data, {}, nullptr));
+        auto rotation = [&](const QByteArray &bytes) {
+            const auto anim = BfresReader::readSkeletalClip(bytes, "Swing", *model);
+            if (anim)
+                for (const auto &c : anim->channels)
+                    if (c.path == AnimationPath::Rotation)
+                        return c.values;
+            return std::vector<float>{};
+        };
+        const auto angles = rotation(data);
+        QCOMPARE(angles.size(), size_t(4404));
+        QVERIFY(near(angles[4402], std::sqrt(0.5f)));
+        qToLittleEndian<quint32>(0x101038, data.data() + bone + 0x28);
+        qToLittleEndian<quint16>(0x4081, data.data() + curve + 16);
+        qToLittleEndian<quint32>(0x20, data.data() + curve + 20);
+        qToLittleEndian<quint64>(quint64(data.size()), data.data() + curve + 8);
+        data += QByteArray::fromHex("0000000000000000000000000000803f00000000000000000000803f00000000");
+        const auto quats = rotation(data);
+        QCOMPARE(quats.size(), size_t(4404));
+        QVERIFY(near(quats[2202], std::sqrt(0.5f)));
+        QVERIFY(near(quats[2203], std::sqrt(0.5f)));
+        QVERIFY(near(quats[4402], 1.f));
+    }
+
+    void samplesSkinnedVerticesWithoutChangingRestPose()
+    {
+        Model3D model;
+        model.nodes.resize(2);
+        model.nodes[1].parent = 0;
+        model.nodes[1].translation = {1, 0, 0};
+        ModelAnimation clip;
+        clip.channels.push_back({0, AnimationPath::Translation, {0, 1}, {0, 0, 0, 0, 2, 0}});
+        clip.channels.push_back({1, AnimationPath::Rotation, {0, 1}, {0, 0, 0, 1, 0, 0, 1, 0}});
+        ModelMesh mesh;
+        mesh.joints = {1};
+        ModelPrimitive prim;
+        prim.positions = {2, 0, 0};
+        prim.normals = {1, 0, 0};
+        prim.weights = {1, 0, 0, 0};
+        prim.joints = {0, 0, 0, 0};
+        AnimationPose pose(model);
+        std::vector<float> out;
+        pose.sample(clip, 0.5f);
+        pose.deform(mesh, prim, out);
+        QCOMPARE(out.size(), size_t(8));
+        QVERIFY(near(out[0], 1) && near(out[1], 2));
+        QVERIFY(near(out[3], 0) && near(out[4], 1));
+        pose.sample(clip, 0);
+        pose.deform(mesh, prim, out);
+        QVERIFY(near(out[0], 2) && near(out[1], 0));
+        QCOMPARE(model.nodes[0].translation[1], 0.f);
     }
 
     void listsSkeletalClips()

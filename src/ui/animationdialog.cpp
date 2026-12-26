@@ -1,4 +1,11 @@
 #include "animationdialog.h"
+#include "modelview.h"
+
+#include <QElapsedTimer>
+#include <QFutureWatcher>
+#include <QSlider>
+#include <QTimer>
+#include <QtConcurrentRun>
 
 #include <QDialogButtonBox>
 #include <QDir>
@@ -135,10 +142,15 @@ void AnimationDialog::addFiles()
 
 void AnimationDialog::applyFilter(const QString &text)
 {
+    int first = -1;
     for (int i = 0; i < m_list->count(); ++i) {
         QListWidgetItem *item = m_list->item(i);
         item->setHidden(!text.isEmpty() && !item->text().contains(text, Qt::CaseInsensitive));
+        if (first < 0 && !item->isHidden())
+            first = i;
     }
+    if (!m_list->currentItem() || m_list->currentItem()->isHidden())
+        m_list->setCurrentRow(first);
 }
 
 void AnimationDialog::setVisibleChecked(bool checked)
@@ -159,4 +171,86 @@ void AnimationDialog::updateCount()
         selected += m_list->item(i)->checkState() == Qt::Checked ? 1 : 0;
     m_count->setText(tr("%1 of %2 selected").arg(selected).arg(m_list->count()));
     m_buttons->button(QDialogButtonBox::Ok)->setEnabled(selected > 0);
+}
+
+void AnimationDialog::enablePreview(const std::vector<std::shared_ptr<const Image>> &textures)
+{
+    auto *preview = m_buttons->addButton(tr("Preview…"), QDialogButtonBox::ActionRole);
+    preview->setEnabled(false);
+    connect(m_list, &QListWidget::currentRowChanged, this, [preview](int row) { preview->setEnabled(row >= 0); });
+    if (m_list->count()) {
+        m_list->setCurrentRow(0);
+        preview->setEnabled(true);
+    }
+    connect(preview, &QPushButton::clicked, this, [this, textures] {
+        const auto *item = m_list->currentItem();
+        if (!item || item->isHidden())
+            return;
+        const auto file = m_files.at(size_t(item->data(Qt::UserRole).toInt()));
+        auto *dialog = new QDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(file.name);
+        dialog->resize(740, 650);
+        auto *layout = new QVBoxLayout(dialog);
+        auto *status = new QLabel(tr("Loading animation…"));
+        status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);
+        layout->addWidget(status);
+        auto *watcher = new QFutureWatcher<std::vector<ModelAnimation>>(dialog);
+        connect(watcher, &QFutureWatcherBase::finished, dialog, [=, this] {
+            auto animations = watcher->future().takeResult();
+            watcher->deleteLater();
+            if (animations.empty() || animations.front().channels.empty()) {
+                status->setText(tr("No animation tracks could be loaded for this skeleton."));
+                return;
+            }
+            auto clip = std::make_shared<ModelAnimation>(std::move(animations.front()));
+            float duration = 0;
+            for (const auto &channel : clip->channels)
+                if (!channel.times.empty())
+                    duration = std::max(duration, channel.times.back());
+            const int end = qBound(1, qRound(duration * 1000.f), 36000000);
+            auto *view = new ModelView;
+            layout->insertWidget(0, view, 1);
+            view->setModel(m_model, textures);
+            auto *controls = new QHBoxLayout;
+            auto *play = new QPushButton(tr("Pause"));
+            auto *slider = new QSlider(Qt::Horizontal);
+            slider->setRange(0, end);
+            controls->addWidget(play);
+            controls->addWidget(slider, 1);
+            layout->removeWidget(status);
+            controls->addWidget(status);
+            layout->addLayout(controls);
+            auto *timer = new QTimer(dialog);
+            timer->setInterval(33);
+            auto show = [=](int time) {
+                view->setPose(*clip, float(time) / 1000.f);
+                status->setText(tr("%1 / %2 s").arg(time / 1000., 0, 'f', 2).arg(end / 1000., 0, 'f', 2));
+            };
+            connect(slider, &QSlider::valueChanged, view, show);
+            auto clock = std::make_shared<QElapsedTimer>();
+            clock->start();
+            connect(play, &QPushButton::clicked, dialog, [=] {
+                clock->restart();
+                if (timer->isActive())
+                    timer->stop();
+                else
+                    timer->start();
+                play->setText(timer->isActive() ? tr("Pause") : tr("Play"));
+            });
+            connect(timer, &QTimer::timeout, dialog, [slider, clock, end] {
+                const auto elapsed = clock->restart();
+                if (!slider->isSliderDown())
+                    slider->setValue(int((slider->value() + elapsed) % (end + 1)));
+            });
+            show(0);
+            if (duration > 0)
+                timer->start();
+            else
+                play->setEnabled(false);
+        });
+        watcher->setFuture(QtConcurrent::run([file, model = m_model] { return loadAnimations({file}, *model); }));
+        dialog->open();
+    });
 }

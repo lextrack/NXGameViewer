@@ -7,6 +7,7 @@
 #include "sample_rpf6.h"
 #include "sample_sarc.h"
 #include "sample_tbl.h"
+#include "sample_switchmeta.h"
 
 #include <QByteArray>
 #include <QDir>
@@ -43,6 +44,9 @@ int main(int argc, char **argv)
 
     const QByteArray bntx = rgbaBntx();
     std::vector<std::pair<QString, QByteArray>> seeds = {
+        {"main.nso", samplemeta::nso()},
+        {"main.npdm", samplemeta::npdm()},
+        {"model.bfres.mc", samplemeta::mcpk()},
         {"items.tbl", sample::makeSample()},
         {"data.json", samplejson::make()},
         {"selfref.json", samplejson::makeSelfReferencingList(4)},

@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 
+class AnimationPose;
 class QOpenGLBuffer;
 class QPainter;
 class QOpenGLShaderProgram;
@@ -29,6 +30,7 @@ public:
     ~ModelView() override;
 
     void setModel(std::shared_ptr<const Model3D> model, std::vector<std::shared_ptr<const Image>> textures);
+    void setPose(const ModelAnimation &animation, float seconds);
     void setMessage(const QString &text);
     void clear();
     void resetView();
@@ -62,6 +64,11 @@ private:
         int texture = -1;
         int texture2 = -1;
         int maskTexture = -1;
+        int normalMap = -1;
+        int occlusion = -1;
+        int roughness = -1;
+        int metallic = -1;
+        int emission = -1;
         int shadeMode = 0;
         float alphaCutoff = 0.f;
         bool blend = false;
@@ -72,6 +79,10 @@ private:
     void releaseGpu();
     void cleanupGl();
     void upload();
+    void uploadBones();
+    void uploadPose();
+    std::unique_ptr<AnimationPose> m_pose;
+    bool m_poseDirty = false;
     void frame();
     void setViewAngles(float yaw, float pitch);
     struct GizmoHandle

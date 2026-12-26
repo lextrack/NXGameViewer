@@ -3,6 +3,8 @@
 #include "animationdialog.h"
 #include "batchexportdialog.h"
 #include "formats/models/gltfwriter.h"
+#include "formats/models/bfresreader.h"
+#include "formats/models/mcpkreader.h"
 #include "imageview.h"
 #include "core/paths.h"
 #include "modelview.h"
@@ -239,7 +241,7 @@ void MainWindow::exportModelWithAnimations()
     if (!m_shownModel || m_exportWatcher->isRunning() || m_animationSearch)
         return;
     const std::shared_ptr<const Model3D> model = m_shownModel;
-    const QString modelPath = m_currentPath;
+    const QString modelPath = model->sourcePath.isEmpty() ? m_currentPath : model->sourcePath;
     setModelExportsEnabled(false);
     m_info->setText(tr("Looking for animations…"));
     QGuiApplication::setOverrideCursor(Qt::BusyCursor);
@@ -254,6 +256,9 @@ void MainWindow::exportModelWithAnimations()
         if (model != m_shownModel)
             return;
         AnimationDialog dialog(found, model, QFileInfo(modelPath).absolutePath(), this);
+        if (m_modelView && !m_modelView->failed()
+            && (m_currentFormat == BfresReader().name() || m_currentFormat == McpkReader().name()))
+            dialog.enablePreview(m_shownTextures);
         if (dialog.exec() != QDialog::Accepted || model != m_shownModel)
             return;
         const std::vector<AnimationFile> animations = dialog.selected();

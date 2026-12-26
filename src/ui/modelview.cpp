@@ -1,4 +1,5 @@
 #include "modelview.h"
+#include "formats/models/animationpose.h"
 
 #include <QGuiApplication>
 #include <QImage>
@@ -24,10 +25,12 @@ attribute highp vec3 position;
 attribute mediump vec3 normal;
 attribute mediump vec2 uv;
 uniform highp mat4 mvp;
+varying highp vec3 vPosition;
 varying mediump vec3 vNormal;
 varying mediump vec2 vUv;
 void main()
 {
+    vPosition = position;
     vNormal = normal;
     vUv = uv;
     gl_Position = mvp * vec4(position, 1.0);
@@ -36,21 +39,37 @@ void main()
 
 const char *kFragmentShader = R"(
 #ifdef GL_ES
+#ifdef GL_OES_standard_derivatives
+#extension GL_OES_standard_derivatives : enable
+#endif
 precision mediump float;
 #endif
 uniform sampler2D tex;
 uniform sampler2D tex2;
 uniform sampler2D maskTex;
 uniform bool hasTexture;
+uniform sampler2D normalMap;
+uniform sampler2D occlusionMap;
+uniform sampler2D roughnessMap;
+uniform sampler2D metallicMap;
+uniform sampler2D emissionMap;
+uniform bool hasNormal;
+uniform bool hasOcclusion;
+uniform bool hasRoughness;
+uniform bool hasMetallic;
+uniform bool hasEmission;
+uniform vec3 camera;
 uniform float alphaCutoff;
 uniform bool blend;
 uniform vec3 lightDir;
 uniform vec3 baseColor;
+uniform vec2 eyeScale;
 uniform bool unlit;
 uniform vec3 lineColor;
 uniform int shadeMode;
-varying vec3 vNormal;
-varying vec2 vUv;
+varying highp vec3 vPosition;
+varying mediump vec3 vNormal;
+varying mediump vec2 vUv;
 void main()
 {
     if (unlit) {
@@ -68,17 +87,48 @@ void main()
     }
     vec4 color;
     if (shadeMode == 1) {
-        vec4 iris = texture2D(tex, vUv);
+        vec4 iris = texture2D(tex, clamp((vUv - 0.5) * eyeScale.x + 0.5, 0.0, 1.0));
         vec4 sclera = texture2D(tex2, vUv);
-        float mask = clamp(texture2D(maskTex, vUv).r, 0.0, 1.0);
+        float mask = clamp(texture2D(maskTex, clamp((vUv - 0.5) * eyeScale.y + 0.5, 0.0, 1.0)).r, 0.0, 1.0);
         color = mix(sclera, iris, mask);
     } else {
         color = hasTexture ? texture2D(tex, vUv) : vec4(baseColor, 1.0);
     }
     if (color.a < alphaCutoff)
         discard;
-    float light = 0.45 + 0.55 * abs(dot(normalize(vNormal), lightDir));
-    gl_FragColor = vec4(color.rgb * light, blend ? color.a : 1.0);
+    vec3 n = normalize(vNormal);
+#if !defined(GL_ES) || defined(GL_OES_standard_derivatives)
+    if (hasNormal) {
+        vec3 dx = dFdx(vPosition);
+        vec3 dy = dFdy(vPosition);
+        vec2 du = dFdx(vUv);
+        vec2 dv = dFdy(vUv);
+        float det = du.x * dv.y - du.y * dv.x;
+        vec3 t = (dx * dv.y - dy * du.y) * sign(det);
+        t -= n * dot(n, t);
+        if (dot(t, t) > 0.0) {
+            t = normalize(t);
+            vec3 b = cross(n, t) * sign(dot(cross(dx, dy), n) * det);
+            vec2 xy = texture2D(normalMap, vUv).rg * 2.0 - 1.0;
+            n = normalize(t * xy.x + b * xy.y + n * sqrt(max(0.0, 1.0 - dot(xy, xy))));
+        }
+    }
+#endif
+    float light = 0.45 + 0.55 * abs(dot(n, lightDir));
+    vec3 rgb = color.rgb * light;
+    if (hasRoughness || hasMetallic || hasOcclusion) {
+        float ao = hasOcclusion ? texture2D(occlusionMap, vUv).r : 1.0;
+        float rough = hasRoughness ? texture2D(roughnessMap, vUv).r : 0.75;
+        float metal = hasMetallic ? texture2D(metallicMap, vUv).r : 0.0;
+        vec3 viewDir = normalize(camera - vPosition);
+        vec3 halfDir = normalize(viewDir + lightDir);
+        float spec = pow(abs(dot(n, halfDir)), mix(96.0, 5.0, rough * rough));
+        vec3 highlight = mix(vec3(0.16), color.rgb, metal) * spec * (1.0 - 0.8 * rough);
+        rgb = (color.rgb * (0.52 + 0.48 * abs(dot(n, lightDir))) + highlight) * mix(0.52, 1.0, ao);
+    }
+    if (hasEmission)
+        rgb += texture2D(emissionMap, vUv).rgb;
+    gl_FragColor = vec4(rgb, blend ? color.a : 1.0);
 }
 )";
 
@@ -160,6 +210,7 @@ void ModelView::cleanupGl()
 
 void ModelView::setModel(std::shared_ptr<const Model3D> model, std::vector<std::shared_ptr<const Image>> textures)
 {
+    m_pose.reset();
     m_model = std::move(model);
     m_images = std::move(textures);
     m_message.clear();
@@ -198,6 +249,7 @@ void ModelView::setMessage(const QString &text)
 
 void ModelView::clear()
 {
+    m_pose.reset();
     m_model.reset();
     m_images.clear();
     m_dirty = true;
@@ -222,7 +274,7 @@ QImage ModelView::grabCleanImage()
 
 void ModelView::frame()
 {
-    m_distance = m_radius * 2.6f;
+    m_distance = m_radius * (m_pose ? 3.65f : 2.6f);
     m_pan = QVector3D();
     update();
 }
@@ -354,6 +406,18 @@ void ModelView::upload()
             }
             if (hasTexture(t))
                 d.texture = t;
+            if (!prim.uv0.empty() && !d.additive && !material.maskAsAlpha) {
+                if (!prim.normals.empty() && hasTexture(material.normalTexture))
+                    d.normalMap = material.normalTexture;
+                if (hasTexture(material.occlusionTexture))
+                    d.occlusion = material.occlusionTexture;
+                if (hasTexture(material.roughnessTexture))
+                    d.roughness = material.roughnessTexture;
+                if (hasTexture(material.metallicTexture))
+                    d.metallic = material.metallicTexture;
+                if (hasTexture(material.emissionTexture))
+                    d.emission = material.emissionTexture;
+            }
             d.cullBack = !material.doubleSided;
             if (skip)
                 continue;
@@ -379,6 +443,44 @@ void ModelView::upload()
     m_grid = makeLines(grid);
     m_gridCount = int(grid.size());
 
+    if (m_pose)
+        m_poseDirty = true;
+    else
+        uploadBones();
+}
+
+void ModelView::setPose(const ModelAnimation &animation, float seconds)
+{
+    if (!m_model)
+        return;
+    if (!m_pose) {
+        m_pose = std::make_unique<AnimationPose>(*m_model);
+        frame();
+    }
+    m_pose->sample(animation, seconds);
+    m_poseDirty = true;
+    update();
+}
+
+void ModelView::uploadPose()
+{
+    std::vector<float> vertices;
+    for (auto &draw : m_draws) {
+        const auto &prim = m_model->primitives[draw.primitive];
+        vertices.clear();
+        m_pose->deform(m_model->meshes[size_t(prim.mesh)], prim, vertices);
+        if (!vertices.empty()) {
+            draw.vertices->bind();
+            draw.vertices->write(0, vertices.data(), int(vertices.size() * sizeof(float)));
+        }
+    }
+    if (m_showSkeleton)
+        uploadBones();
+    m_poseDirty = false;
+}
+
+void ModelView::uploadBones()
+{
     const std::vector<ModelNode> &nodes = m_model->nodes;
     std::vector<bool> inSkeleton(nodes.size(), false);
     for (const ModelMesh &mesh : m_model->meshes)
@@ -390,7 +492,8 @@ void ModelView::upload()
         const int parent = nodes[n].parent;
         if (!inSkeleton[n] || parent < 0 || size_t(parent) >= nodes.size() || !inSkeleton[size_t(parent)])
             continue;
-        const Matrix4 a = m_model->worldMatrix(parent), b = m_model->worldMatrix(int(n));
+        const Matrix4 a = m_pose ? m_pose->world()[size_t(parent)] : m_model->worldMatrix(parent);
+        const Matrix4 b = m_pose ? m_pose->world()[n] : m_model->worldMatrix(int(n));
         bones.insert(bones.end(), {QVector3D(a[12], a[13], a[14]), QVector3D(b[12], b[13], b[14])});
     }
     if (!bones.empty()) {
@@ -408,6 +511,8 @@ void ModelView::paintGL()
     if (!m_failed && m_program) {
         if (m_dirty)
             upload();
+        if (m_pose && m_poseDirty)
+            uploadPose();
         glEnable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
 
@@ -422,10 +527,15 @@ void ModelView::paintGL()
         m_program->bind();
         m_program->setUniformValue("mvp", projection * view);
         m_program->setUniformValue("lightDir", (view.inverted().mapVector(QVector3D(0.3f, 0.5f, 0.8f))).normalized());
-        m_program->setUniformValue("baseColor", QVector3D(0.78f, 0.74f, 0.68f));
         m_program->setUniformValue("tex", 0);
         m_program->setUniformValue("tex2", 1);
         m_program->setUniformValue("maskTex", 2);
+        m_program->setUniformValue("normalMap", 3);
+        m_program->setUniformValue("occlusionMap", 4);
+        m_program->setUniformValue("roughnessMap", 5);
+        m_program->setUniformValue("metallicMap", 6);
+        m_program->setUniformValue("emissionMap", 7);
+        m_program->setUniformValue("camera", view.inverted().map(QVector3D()));
         m_program->setUniformValue("unlit", false);
         m_program->setUniformValue("shadeMode", 0);
         const int position = m_program->attributeLocation("position");
@@ -475,24 +585,35 @@ void ModelView::paintGL()
                 glDisable(GL_CULL_FACE);
             bindVertices(*d.vertices);
             d.indices->bind();
+            const int index = m_model->primitives[d.primitive].material;
+            QVector3D color(0.78f, 0.74f, 0.68f);
+            if (index >= 0 && size_t(index) < m_model->materials.size()) {
+                const auto &mat = m_model->materials[size_t(index)];
+                if (d.shadeMode == 1)
+                    m_program->setUniformValue("eyeScale", QVector2D(mat.irisScale, mat.maskScale));
+                if (mat.fallbackColor[0] >= 0)
+                    color = QVector3D(mat.fallbackColor[0], mat.fallbackColor[1], mat.fallbackColor[2]);
+            }
+            m_program->setUniformValue("baseColor", color);
             const bool textured = d.texture >= 0;
             m_program->setUniformValue("hasTexture", textured);
             m_program->setUniformValue("alphaCutoff", d.alphaCutoff);
             m_program->setUniformValue("blend", d.blend && !d.additive);
             m_program->setUniformValue("shadeMode", d.shadeMode);
-            if (textured)
-                m_textures[size_t(d.texture)]->bind(0);
-            if (d.texture2 >= 0 && size_t(d.texture2) < m_textures.size() && m_textures[size_t(d.texture2)])
-                m_textures[size_t(d.texture2)]->bind(1);
-            if (d.maskTexture >= 0 && size_t(d.maskTexture) < m_textures.size() && m_textures[size_t(d.maskTexture)])
-                m_textures[size_t(d.maskTexture)]->bind(2);
+            m_program->setUniformValue("hasNormal", d.normalMap >= 0);
+            m_program->setUniformValue("hasOcclusion", d.occlusion >= 0);
+            m_program->setUniformValue("hasRoughness", d.roughness >= 0);
+            m_program->setUniformValue("hasMetallic", d.metallic >= 0);
+            m_program->setUniformValue("hasEmission", d.emission >= 0);
+            const int slotsByUnit[] = {d.texture, d.texture2, d.maskTexture, d.normalMap,
+                                       d.occlusion, d.roughness, d.metallic, d.emission};
+            for (int unit = 0; unit < 8; ++unit)
+                if (slotsByUnit[unit] >= 0)
+                    m_textures[size_t(slotsByUnit[unit])]->bind(uint(unit));
             glDrawElements(GL_TRIANGLES, d.indexCount, GL_UNSIGNED_INT, nullptr);
-            if (d.maskTexture >= 0 && size_t(d.maskTexture) < m_textures.size() && m_textures[size_t(d.maskTexture)])
-                m_textures[size_t(d.maskTexture)]->release(2);
-            if (d.texture2 >= 0 && size_t(d.texture2) < m_textures.size() && m_textures[size_t(d.texture2)])
-                m_textures[size_t(d.texture2)]->release(1);
-            if (textured)
-                m_textures[size_t(d.texture)]->release(0);
+            for (int unit = 7; unit >= 0; --unit)
+                if (slotsByUnit[unit] >= 0)
+                    m_textures[size_t(slotsByUnit[unit])]->release(uint(unit));
         }
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);
@@ -742,6 +863,8 @@ void ModelView::keyPressEvent(QKeyEvent *event)
         if (!plain)
             break;
         (event->key() == Qt::Key_W ? m_wireframe : event->key() == Qt::Key_B ? m_showSkeleton : m_showGrid) ^= true;
+        if (event->key() == Qt::Key_B && m_showSkeleton && m_pose)
+            m_poseDirty = true;
         update();
         return;
     default:

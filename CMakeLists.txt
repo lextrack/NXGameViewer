@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(NXGameViewer VERSION 0.3 LANGUAGES C CXX)
+project(NXGameViewer VERSION 0.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +69,7 @@ add_library(formats STATIC
     src/formats/textures/xtxreader.cpp  src/formats/textures/xtxreader.h
     src/formats/textures/xtxwriter.cpp  src/formats/textures/xtxwriter.h
     src/formats/models/animationsearch.cpp  src/formats/models/animationsearch.h
+    src/formats/models/animationpose.cpp  src/formats/models/animationpose.h
     src/formats/models/bfresreader.cpp  src/formats/models/bfresreader.h
     src/formats/models/falcommdlreader.cpp  src/formats/models/falcommdlreader.h
     src/formats/models/gltfwriter.cpp  src/formats/models/gltfwriter.h
@@ -129,6 +130,10 @@ add_library(formats STATIC
     src/formats/switchfs/switchncz.cpp  src/formats/switchfs/switchncz.h
     src/formats/switchfs/switchpackagereader.cpp  src/formats/switchfs/switchpackagereader.h
     src/formats/switchfs/switchgame.cpp  src/formats/switchfs/switchgame.h
+    src/formats/switchfs/npdmreader.cpp  src/formats/switchfs/npdmreader.h
+    src/formats/models/mcpkreader.cpp  src/formats/models/mcpkreader.h
+    src/formats/switchfs/nsoreader.cpp  src/formats/switchfs/nsoreader.h
+    src/formats/switchfs/zbic.cpp  src/formats/switchfs/zbic.h
 )
 add_library(bc7enc STATIC third_party/bc7enc/bc7enc.c)
 add_library(bcdec STATIC third_party/bcdec/bcdec.c)

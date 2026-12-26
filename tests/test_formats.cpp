@@ -4,6 +4,12 @@
 #include "core/registry.h"
 #include "core/simpletable.h"
 #include "sample_tbl.h"
+#include "sample_switchmeta.h"
+#include "switchfs/nsoreader.h"
+#include "switchfs/npdmreader.h"
+#include "models/mcpkreader.h"
+
+#include <QCryptographicHash>
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -120,6 +126,109 @@ private slots:
         HexReader reader;
         QString error;
         QVERIFY(reader.read(write("table.tbl", sample::makeSample()), &error));
+    }
+
+    void compressedNsoSegments()
+    {
+        QString error;
+        auto bytes = samplemeta::nso();
+        const auto doc = NsoReader().readBytes(bytes, {}, &error);
+        QVERIFY2(doc && doc->archive(), qPrintable(error));
+        QCOMPARE(doc->archive()->entries.size(), size_t(1));
+        QCOMPARE(doc->archive()->entryData(0), QByteArray(256, 'A'));
+        QCOMPARE(doc->archive()->entryReader(0)(4, 8), QByteArray(8, 'A'));
+        bytes.chop(1);
+        samplemeta::put(bytes, 0x60, quint32(bytes.size() - 256));
+        const auto broken = NsoReader().readBytes(bytes, {}, &error);
+        QVERIFY(broken && !broken->archive());
+        QVERIFY(broken->tables.front()->description().contains("ZBIC"));
+
+        bytes.resize(256);
+        bytes += "@test";
+        samplemeta::put(bytes, 12, 9);
+        samplemeta::put(bytes, 24, 4);
+        samplemeta::put(bytes, 0x60, 5);
+        bytes.replace(0xa0, 32, QCryptographicHash::hash("test", QCryptographicHash::Sha256));
+        const auto valid = NsoReader().readBytes(bytes, {}, &error);
+        QVERIFY(valid && valid->archive());
+        QCOMPARE(valid->archive()->entryData(0), QByteArray("test"));
+        bytes[260] = 'x';
+        const auto corrupt = NsoReader().readBytes(bytes, {}, &error);
+        QVERIFY(corrupt && !corrupt->archive());
+        QVERIFY(corrupt->tables.front()->description().contains("SHA-256"));
+    }
+
+    void rejectsInvalidNsoLayout()
+    {
+        QString error;
+        auto bytes = samplemeta::nso();
+        samplemeta::put(bytes, 16, 0);
+        QVERIFY(!NsoReader().readBytes(bytes, {}, &error));
+        samplemeta::put(bytes, 16, 256);
+        samplemeta::put(bytes, 32, 257);
+        samplemeta::put(bytes, 40, 1);
+        QVERIFY(!NsoReader().readBytes(bytes, {}, &error));
+        samplemeta::put(bytes, 32, 300);
+        samplemeta::put(bytes, 24, quint32(NsoReader::kMaxFileSize));
+        QVERIFY(!NsoReader().readBytes(bytes, {}, &error));
+    }
+
+    void processMetadata()
+    {
+        FormatRegistry registry;
+        QString error;
+        for (int prefix : {0x200, 0x300}) {
+            auto bytes = samplemeta::npdm(prefix);
+            const auto doc = registry.openBytes(bytes, "main.npdm", nullptr, &error);
+            QVERIFY2(doc, qPrintable(error));
+            QCOMPARE(doc->tables.size(), size_t(3));
+            QCOMPARE(doc->tables[0]->text(1, 1, DisplayMode::Auto), QString("000000001234ABCD"));
+            QCOMPARE(doc->tables[1]->text(0, 1, DisplayMode::Auto), QString("svc"));
+            bytes[bytes.size() - 4] = 7;
+            QVERIFY(!NpdmReader().readBytes(bytes, {}, &error));
+            samplemeta::put(bytes, 0x70, 0xffffffff);
+            QVERIFY(!NpdmReader().readBytes(bytes, {}, &error));
+        }
+    }
+
+    void meshPackageMetadata()
+    {
+        QString error;
+        auto bytes = samplemeta::mcpk();
+        const auto doc = FormatRegistry().openBytes(bytes, "model.bfres.mc", nullptr, &error);
+        QVERIFY(doc);
+        QCOMPARE(doc->tables.front()->name(), QString("MCPK"));
+        QVERIFY(!doc->tables.front()->hasModel());
+        bytes.chop(1);
+        QVERIFY(!McpkReader().readBytes(bytes, {}, &error));
+    }
+
+    void readsSwitchExecutables()
+    {
+        QByteArray nso(0x100, '\0');
+        std::memcpy(nso.data(), "NSO0", 4);
+        const QByteArray text("text"), ro("rod"), data("da");
+        const QByteArray segments[3] = {text, ro, data};
+        for (int i = 0; i < 3; ++i) {
+            qToLittleEndian<quint32>(quint32(nso.size()), nso.data() + 0x10 + i * 0x10);
+            qToLittleEndian<quint32>(quint32(segments[i].size()), nso.data() + 0x18 + i * 0x10);
+            qToLittleEndian<quint32>(quint32(segments[i].size()), nso.data() + 0x60 + i * 4);
+            nso += segments[i];
+        }
+        FormatRegistry registry;
+        const FormatReader *used = nullptr;
+        QString error;
+        const auto doc = registry.open(write("main", nso), &used, &error);
+        QVERIFY2(doc, qPrintable(error));
+        QCOMPARE(used->name(), QString("Switch executable (NSO)"));
+        QCOMPARE(doc->tables.size(), size_t(3));
+        QCOMPARE(doc->tables[0]->name(), QString("NSO"));
+        QCOMPARE(doc->tables[1]->name(), QString("Segments"));
+        const auto archive = doc->tables[2]->archive();
+        QVERIFY(archive);
+        QCOMPARE(archive->entries.size(), size_t(3));
+        QCOMPARE(archive->entryData(0), text);
+        QCOMPARE(archive->entryData(2), data);
     }
 };
 

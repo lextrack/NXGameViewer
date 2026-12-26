@@ -120,20 +120,22 @@ QSet<QString> externalSources;
 
 void addExternalStrings(const QByteArray &file)
 {
-    if (file.size() < 0xC8 || !file.startsWith("FRES") || !(uchar(file[0xEE]) & 4))
+    if (file.size() <= 0xEE || !file.startsWith("FRES") || !(uchar(file[0xEE]) & 4))
         return;
     auto u64 = [&file](qint64 at) { return at + 8 <= file.size() ? qFromLittleEndian<quint64>(file.constData() + at) : 0; };
     auto u32 = [&file](qint64 at) { return at + 4 <= file.size() ? qFromLittleEndian<quint32>(file.constData() + at) : 0; };
     auto str = [&file](quint64 at) -> QString {
-        if (at == 0 || at + 2 > quint64(file.size()))
+        if (at == 0 || at > quint64(file.size() - 2))
             return {};
         const quint16 n = qFromLittleEndian<quint16>(file.constData() + at);
         return at + 2 + n <= quint64(file.size()) ? QString::fromUtf8(file.constData() + at + 2, n) : QString();
     };
     const quint64 ids = u64(0xB8), dict = u64(0xC0);
-    if (!ids || !dict || dict + 8 > quint64(file.size()))
+    if (!ids || !dict || dict > quint64(file.size() - 8) || ids >= quint64(file.size()))
         return;
     const quint32 n = u32(qint64(dict) + 4);
+    if (n > kMaxCount || ids + quint64(n) * 8 > quint64(file.size()) || dict + 24 + quint64(n) * 16 > quint64(file.size()))
+        return;
     const QMutexLocker lock(&externalMutex);
     for (quint32 i = 0; i < n; ++i) {
         const QString name = str(u64(qint64(dict) + 0x18 + qint64(i) * 0x10 + 8));
@@ -494,6 +496,9 @@ struct Material
     QStringList samplers;
     std::vector<std::pair<int, int>> wraps;
     std::vector<RenderInfo> renderInfo;
+    std::array<float, 3> fallbackColor{-1.f, -1.f, -1.f};
+    float irisScale = 1.f;
+    float maskScale = 1.f;
 
     const RenderInfo *info(const QString &key) const
     {
@@ -548,6 +553,47 @@ Material readMaterialV10(const View &v, qint64 at)
         return m;
     m.shaderArchive = v.strAt(assign);
     m.shadingModel = v.strAt(assign + 8);
+    const bool hair = m.name.contains(QStringLiteral("hair"), Qt::CaseInsensitive);
+    const bool eye = m.name.contains(QStringLiteral("eye"), Qt::CaseInsensitive);
+    if ((hair || eye) && m.shaderArchive == "Model" && m.shadingModel == "model") {
+        const qint64 list = v.ptr(assign + 0x20);
+        const qint64 block = v.ptr(at + 0x58);
+        const int count = v.u16(assign + 0x4a);
+        const int bytes = v.u16(assign + 0x4c);
+        float inner = 0;
+        std::array<float, 3> colors[2]{};
+        bool present[2]{};
+        for (int i = 0; list && block && i < count; ++i) {
+            const qint64 entry = list + qint64(i) * 24;
+            const int offset = v.u16(entry + 16), type = v.u16(entry + 18);
+            if ((type != 12 && type != 15) || offset + (type == 12 ? 4 : 16) > bytes)
+                continue;
+            const QString name = v.nameAt(entry + 8);
+            const qint64 atValue = block + offset;
+            if (eye && type == 12) {
+                const float value = v.f32(atValue);
+                if (!std::isfinite(value) || value < 0 || value > 16)
+                    continue;
+                if (name == "ns_param_scalar2")
+                    inner = value;
+                if (name == "ns_param_scalar3" && value > 0)
+                    m.maskScale = value;
+            }
+            if (hair && type == 15 && (name == "ns_param_color2" || name == "ns_param_color3")) {
+                const int index = name.endsWith(u'2') ? 0 : 1;
+                present[index] = true;
+                for (int k = 0; k < 3; ++k) {
+                    const float f = v.f32(atValue + k * 4);
+                    colors[index][size_t(k)] = std::clamp(f, 0.f, 1.f);
+                    present[index] &= std::isfinite(f);
+                }
+            }
+        }
+        m.irisScale = inner + m.maskScale;
+        if (present[0] && present[1])
+            for (size_t k = 0; k < 3; ++k)
+                m.fallbackColor[k] = (colors[0][k] + colors[1][k]) * 0.5f;
+    }
     const qint64 renderList = v.ptr(assign + 0x10);
     const int renderInfoCount = v.u16(assign + 0x48);
     for (int i = 0; i < renderInfoCount && renderList && renderCounts && renderOffsets && renderData; ++i) {
@@ -653,18 +699,23 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
 {
     ModelMaterial out;
     out.name = m.name;
+    out.fallbackColor = m.fallbackColor;
+    out.irisScale = m.irisScale;
+    out.maskScale = m.maskScale;
     auto textureIndex = [&](int i) -> int {
         if (i < 0)
             return -1;
         const QString &name = m.textures[i];
-        for (size_t t = 0; t < model.textures.size(); ++t)
-            if (model.textures[t].name == name)
-                return int(t);
         ModelTexture texture;
         texture.name = name;
         if (size_t(i) < m.wraps.size()) {
             texture.wrapU = std::min(m.wraps[size_t(i)].first, 2);
             texture.wrapV = std::min(m.wraps[size_t(i)].second, 2);
+        }
+        for (size_t t = 0; t < model.textures.size(); ++t) {
+            const auto &known = model.textures[t];
+            if (known.name == name && known.wrapU == texture.wrapU && known.wrapV == texture.wrapV)
+                return int(t);
         }
         model.textures.push_back(texture);
         return int(model.textures.size() - 1);
@@ -706,6 +757,9 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
         }
     }
     out.normalTexture = textureIndex(pickTexture(m, {"_n0", "_n"}, {"_nrm", "normal"}));
+    out.roughnessTexture = textureIndex(pickTexture(m, {"_rgh0"}, {"_rgh", "_roughness"}));
+    out.metallicTexture = textureIndex(pickTexture(m, {"_mt0", "_mtl0"}, {"_mtl", "_metallic"}));
+    out.occlusionTexture = textureIndex(pickTexture(m, {"_ao0"}, {"_ao", "_occlusion"}));
     const int emission = pickTexture(m, {"_e0", "_e"}, {"_emc", "emission", "emissive"});
     if (emission >= 0)
         out.emissionTexture = textureIndex(emission);
@@ -930,6 +984,7 @@ struct Curve
     int type = 0;
     bool hermite = false;
     bool keyed = false;
+    bool quaternion = false;
     quint32 target = 0;
     float start = 0;
     float end = 0;
@@ -1037,6 +1092,18 @@ std::vector<Curve> readCurves(const View &v, qint64 at, int count, bool v10)
                 curve.frames.push_back(v.u16(frameArray + qint64(i) * 2) / 32.f);
             else
                 curve.frames.push_back(v.u8(frameArray + i));
+        }
+        if (v10 && (flags & 0x400) && std::isfinite(scale) && scale > 0)
+            for (float &frame : curve.frames)
+                frame = curve.start + frame * (frameType == 1 ? 32.f : 1.f) * scale;
+        if (v10 && (flags & 0x4080) == 0x4080 && curve.target == 0x20 && keyType == 0 && n > 0) {
+            curve.quaternion = true;
+            for (int i = 0; i < n; ++i) {
+                const qint64 key = keyArray + qint64(i) * 16;
+                curve.keys.push_back(normalizedQuaternion({v.f32(key), v.f32(key + 4), v.f32(key + 8), v.f32(key + 12)}));
+            }
+            curves.push_back(std::move(curve));
+            continue;
         }
         if (v10 && (curve.type == 0 || curve.type == 1 || curve.type == 3)) {
             readCurveKeysV10(v, curve, keyArray, keyType, n, scale, offset, v.f32(e + 0x28));
@@ -1147,16 +1214,18 @@ ModelAnimation convertClip(const Clip &clip, const Model3D &model)
     QHash<QString, int> nodes;
     for (size_t i = 0; i < model.nodes.size(); ++i)
         nodes.insert(model.nodes[i].name, int(i));
-    const bool euler = (clip.flags & 0x1000) != 0;
+    const unsigned rotationMode = (clip.flags >> 12) & 7;
     const int frames = std::max(clip.frames, 0);
     std::vector<float> times(size_t(frames) + 1);
     for (int f = 0; f <= frames; ++f)
         times[size_t(f)] = float(f) / kFramesPerSecond;
 
+    int budget = 8 * 1024 * 1024;
     for (const BoneTrack &track : clip.tracks) {
         const auto node = nodes.find(track.name);
         if (node == nodes.end())
             continue;
+        const bool euler = rotationMode == 1 || (rotationMode == 2 && !(track.flags & (1u << 20)));
         std::array<const Curve *, 10> bySlot{};
         for (const Curve &c : track.curves)
             if (const int slot = curveSlot(c.target); slot >= 0)
@@ -1177,14 +1246,27 @@ ModelAnimation convertClip(const Clip &clip, const Model3D &model)
             channel.node = *node;
             channel.path = paths[g];
             const int samples = animated ? frames + 1 : 1;
+            if (samples > budget)
+                throw std::runtime_error(QObject::tr("This animation has too many samples.").toStdString());
+            budget -= samples;
             channel.times.assign(times.begin(), times.begin() + samples);
             std::array<float, 4> previous{0, 0, 0, 1};
             for (int s = 0; s < samples; ++s) {
                 const float frame = float(s);
                 if (g == 1) {
-                    std::array<float, 4> q = euler ? quaternionFromEulerZYX(value(3, frame), value(4, frame), value(5, frame))
-                                                   : normalizedQuaternion({value(3, frame), value(4, frame),
-                                                                           value(5, frame), value(6, frame)});
+                    std::array<float, 4> q{};
+                    if (const Curve *curve = bySlot[3]; curve && curve->quaternion) {
+                        const auto &keys = curve->keys;
+                        const auto &ticks = curve->frames;
+                        const size_t next = size_t(std::upper_bound(ticks.begin(), ticks.end(), frame) - ticks.begin());
+                        const size_t a = next ? next - 1 : 0, b = std::min(next, keys.size() - 1);
+                        const float t = ticks[b] > ticks[a] ? (frame - ticks[a]) / (ticks[b] - ticks[a]) : 0.f;
+                        q = interpolateRotation(keys[a].data(), keys[b].data(), t);
+                    } else if (euler) {
+                        q = quaternionFromEulerZYX(value(3, frame), value(4, frame), value(5, frame));
+                    } else {
+                        q = normalizedQuaternion({value(3, frame), value(4, frame), value(5, frame), value(6, frame)});
+                    }
                     if (s > 0 && q[0] * previous[0] + q[1] * previous[1] + q[2] * previous[2] + q[3] * previous[3] < 0)
                         for (float &c : q)
                             c = -c;

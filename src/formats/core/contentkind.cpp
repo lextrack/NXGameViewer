@@ -19,7 +19,10 @@ struct Kind
     QByteArrayView bytes() const { return length < 0 ? QByteArrayView(magic) : QByteArrayView(magic, length); }
 };
 
-constexpr std::array<Kind, 36> kKinds = {{
+constexpr std::array<Kind, 39> kKinds = {{
+    {"META", "Switch process metadata (NPDM)", ContentCategory::Data},
+    {"MCPK", "Switch mesh codec package (MCPK)", ContentCategory::Model},
+    {"NSO0", "Switch executable (NSO)", ContentCategory::Data},
     {"@UTF", "CRI @UTF table", ContentCategory::Data},
     {"AFS2", "CRI AFS2 sound archive", ContentCategory::Sound},
     {"\x01\x00\x00\x80", "Nintendo Opus sound", ContentCategory::Sound, 4},

@@ -1,5 +1,6 @@
 #include "models/model3d.h"
 
+#include <algorithm>
 #include <cmath>
 
 Matrix4 identityMatrix()
@@ -128,4 +129,16 @@ bool Model3D::isAuxiliary(const ModelPrimitive &primitive) const
         return true;
     return primitive.material >= 0 && size_t(primitive.material) < materials.size()
         && materials[size_t(primitive.material)].auxiliary;
+}
+
+std::array<float, 4> interpolateRotation(const float *a, const float *b, float t)
+{
+    const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    const float angle = std::acos(std::min(1.f, std::abs(dot)));
+    const float u = angle < 0.001f ? 1.f - t : std::sin((1.f - t) * angle) / std::sin(angle);
+    const float v = angle < 0.001f ? t : std::sin(t * angle) / std::sin(angle);
+    std::array<float, 4> q{};
+    for (size_t k = 0; k < 4; ++k)
+        q[k] = u * a[k] + (dot < 0 ? -v : v) * b[k];
+    return normalizedQuaternion(q);
 }

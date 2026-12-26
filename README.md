@@ -19,9 +19,6 @@ written to separate folders.
 - **Extract games**: unpack your own NSP, XCI, NSZ, XCZ or NUP dumps into `exefs` and `romfs`
   folders, using the `prod.keys` from your own console. **Verify** checks a dump against its
   hashes to find damaged files.
-- **Make mods**: replace textures with a PNG, replace any file, or edit data and messages as
-  JSON. The app saves the result in a mod folder ready for yuzu-based emulators, Ryujinx or
-  Atmosphère, and can pack it as a zip. See the [Modding guide](Documents/Modding-Guide.md).
 
 ## Supported formats
 
@@ -29,13 +26,24 @@ written to separate folders.
 |---|---|
 | Archives | SARC (`.sarc`, `.szs`, `.pack`), zstd (`.zs`) and Yaz0 compression, RAGE RPF6, CRI AFS2/ACB, Unity asset bundles |
 | Game dumps | NSP, XCI, NSZ, XCZ, NUP |
+| Switch executables | NSO (segments, LZ4, ZBIC and integrity checks), NPDM (process metadata, services and sections) |
 | Textures | BNTX, XTX, DDS, RAGE texture dictionaries, Unity textures; PNG, JPEG and other common images |
-| Models | BFRES, Falcom MDL, RAGE models and animations, Unity meshes |
+| Models | BFRES, MCPK metadata and companion previews, Falcom MDL, RAGE models and animations, Unity meshes |
 | Sound | BWAV, BARS, Nintendo Opus, Falcom nxopus, RAGE AWC; WAV, MP3, OGG, FLAC |
 | Video | CRI USM, WebM, MKV, MP4 |
 | Data | BYML/BGYML, MSBT, BCSV, RESTBL, AINB, BFEVFL, ASB, BAEV, terrain (TARB, TSCB), CRI @UTF, .NET BinaryFormatter |
 | Falcom games | TBL, binary JSON, scripts |
 | Other | Fonts (TTF, OTF, BFTTF, BFOTF), JSON, text and source code with syntax highlighting, and a hex view for anything else |
+
+For BFRES models, open **Model with animations (.glb)…**, select a clip and choose **Preview…**
+to play, pause or scrub through a skeletal animation. The preview requires OpenGL. Checkboxes
+control which clips are exported. The viewer and GLB export use normal, occlusion, roughness,
+metallic and emission maps when available. Game-specific shader effects are approximations.
+
+When opening a `.bfres.mc` file from disk, the viewer shows MCPK metadata. If the same folder
+contains a matching `.bfres.zs` model, choose **Preview from** in the table selector to view
+or export that model. The mesh comes from the named companion file. Direct MCPK mesh decoding
+is unavailable.
 
 ## Download
 

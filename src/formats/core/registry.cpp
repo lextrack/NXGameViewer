@@ -35,6 +35,9 @@
 #include "rage/rageanimation.h"
 #include "archives/sarcreader.h"
 #include "switchfs/switchpackagereader.h"
+#include "switchfs/npdmreader.h"
+#include "models/mcpkreader.h"
+#include "switchfs/nsoreader.h"
 #include "data/textreader.h"
 #include "textures/xtxreader.h"
 #include "unity/unityreader.h"
@@ -77,6 +80,9 @@ FormatRegistry::FormatRegistry(std::vector<std::unique_ptr<FormatReader>> extraR
     m_readers.push_back(std::make_unique<SarcReader>());
     m_readers.push_back(std::make_unique<Rpf6Reader>());
     m_readers.push_back(std::make_unique<SwitchPackageReader>());
+    m_readers.push_back(std::make_unique<NpdmReader>());
+    m_readers.push_back(std::make_unique<McpkReader>());
+    m_readers.push_back(std::make_unique<NsoReader>());
     m_readers.push_back(std::make_unique<RageModelReader>());
     m_readers.push_back(std::make_unique<RageAnimationReader>());
     m_readers.push_back(std::make_unique<RageTextureDictionaryReader>());

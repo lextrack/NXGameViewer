@@ -11,6 +11,8 @@
 #include "formats/archives/sarcwriter.h"
 #include "formats/textures/xtxreader.h"
 #include "sample_bntx.h"
+#include "sample_bfres.h"
+#include "sample_switchmeta.h"
 #include "sample_mdl.h"
 #include "sample_sarc.h"
 #include "sample_rpf6.h"
@@ -431,6 +433,38 @@ private slots:
         QTest::keyClick(pathEdit, Qt::Key_Return);
         QCOMPARE(fs->rootPath(), m_dir.filePath("inner"));
         QCOMPARE(pathEdit->text(), QDir::toNativeSeparators(m_dir.filePath("inner")));
+    }
+
+    void meshPreviewIdentifiesCompanion()
+    {
+        QTemporaryDir dir;
+        const QString base = dir.filePath("sample.bfres.");
+        QString error;
+        const auto packed = compressZstd(samplebfres::make(), 3, false, &error);
+        QVERIFY(packed);
+        QFile mc(base + "mc"), zs(base + "zs");
+        QVERIFY(mc.open(QIODevice::WriteOnly) && zs.open(QIODevice::WriteOnly));
+        mc.write(samplemeta::mcpk());
+        zs.write(*packed);
+        mc.close();
+        zs.close();
+        MainWindow w;
+        QVERIFY(drop(w, mc.fileName()));
+        QComboBox *tables = nullptr;
+        QTRY_VERIFY([&] {
+            for (auto *box : w.findChildren<QComboBox *>())
+                if (box->findText("Preview from sample.bfres.zs", Qt::MatchStartsWith) == 1)
+                    tables = box;
+            return tables != nullptr;
+        }());
+        QVERIFY(tables->currentText().startsWith("MCPK"));
+        QAction *exportModel = nullptr;
+        for (auto *action : w.findChildren<QAction *>())
+            if (action->text().startsWith("Model as glTF"))
+                exportModel = action;
+        QVERIFY(exportModel && !exportModel->isEnabled());
+        tables->setCurrentIndex(1);
+        QTRY_VERIFY(exportModel->isEnabled());
     }
 
     void modelsCanBeExported()

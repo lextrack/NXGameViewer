@@ -5,6 +5,8 @@
 #include "formats/archives/rpf6reader.h"
 #include "formats/data/bymlreader.h"
 #include "formats/data/msbtreader.h"
+#include "formats/models/mcpkreader.h"
+#include "formats/switchfs/nsoreader.h"
 #include "formats/switchfs/switchpackagereader.h"
 #include "modhistory.h"
 #include "audioplayer.h"
@@ -803,15 +805,14 @@ void MainWindow::startNextLoad()
         LoadResult result;
         try {
             const FormatReader *forced = formatIndex > 0 ? registry->readers().at(size_t(formatIndex - 1)).get() : nullptr;
-            if (forced && entries.isEmpty()) {
-                result.document = FormatRegistry::openWith(*forced, path, &result.error);
-                result.format = forced->name();
-            } else {
-                const FormatReader *used = nullptr;
-                result.document = registry->open(path, &used, &result.error);
-                if (used)
-                    result.format = used->name();
-            }
+            const FormatReader *initial = entries.isEmpty() ? forced : nullptr;
+            auto document = initial ? FormatRegistry::openWith(*initial, path, &result.error)
+                                    : registry->open(path, &initial, &result.error);
+            if (initial)
+                result.format = initial->name();
+            if (entries.isEmpty() && document && dynamic_cast<const McpkReader *>(initial))
+                McpkReader::addPreview(*document, path);
+            result.document = std::move(document);
             auto enter = [&](const std::shared_ptr<const Archive> &archive, int index, const FormatReader *with) {
                 const ArchiveEntry &entry = archive->entries[size_t(index)];
                 if (with) {
@@ -840,7 +841,7 @@ void MainWindow::startNextLoad()
             }
             for (int depth = 0; descend && !forced && result.document && depth < 8; ++depth) {
                 const auto archive = result.document->archive();
-                if (!archive || archive->entries.size() != 1)
+                if (!archive || archive->entries.size() != 1 || result.format == NsoReader().name())
                     break;
                 const bool showsItself = std::any_of(result.document->tables.begin(), result.document->tables.end(),
                                                      [](const auto &t) {

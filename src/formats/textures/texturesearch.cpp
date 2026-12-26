@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
@@ -44,6 +45,9 @@ QStringList searchFolders(const QString &modelPath)
 {
     const QString modelDir = QFileInfo(modelPath).absolutePath();
     QStringList folders{modelDir};
+    QDir parent(modelDir);
+    if (parent.cdUp() && parent.exists(QStringLiteral("Tex")))
+        folders << parent.filePath(QStringLiteral("Tex"));
     QDir ancestor(modelDir);
     for (int level = 0; level < 2 && ancestor.cdUp(); ++level) {
         QStringList likely, other;
@@ -286,7 +290,8 @@ std::vector<std::shared_ptr<const Image>> loadModelTextures(const Model3D &model
     const QString base = location.isEmpty() ? model.sourcePath : location;
     std::vector<bool> used(model.textures.size(), false);
     for (const ModelMaterial &m : model.materials) {
-        for (int t : {m.baseColorTexture, m.secondaryColorTexture, m.maskTexture, m.normalTexture, m.emissionTexture})
+        for (int t : {m.baseColorTexture, m.secondaryColorTexture, m.maskTexture, m.normalTexture, m.emissionTexture,
+                      m.roughnessTexture, m.metallicTexture, m.occlusionTexture})
             if (t >= 0 && size_t(t) < used.size())
                 used[size_t(t)] = true;
     }
@@ -294,9 +299,16 @@ std::vector<std::shared_ptr<const Image>> loadModelTextures(const Model3D &model
     const QStringList folders = base.isEmpty() ? QStringList()
                               : cache        ? cache->folders(base)
                                              : searchFolders(base);
+    QHash<QString, size_t> loaded;
     for (size_t i = 0; i < model.textures.size(); ++i) {
         if (!used[i])
             continue;
+        const auto &name = model.textures[i].name;
+        if (auto it = loaded.constFind(name); it != loaded.cend()) {
+            images[i] = images[*it];
+            continue;
+        }
+        loaded.insert(name, i);
         if (model.embeddedTexture) {
             images[i] = model.embeddedTexture(model.textures[i].name);
             if (images[i])
@@ -306,10 +318,13 @@ std::vector<std::shared_ptr<const Image>> loadModelTextures(const Model3D &model
         std::shared_ptr<const Document> doc = path.isEmpty() ? nullptr : registry.open(path, nullptr, nullptr);
         if (doc) {
             for (const auto &table : doc->tables) {
-                if (table->hasImage()) {
+                if (!table->hasImage() || table->hasModel())
+                    continue;
+                const bool exact = table->name() == model.textures[i].name;
+                if (!images[i] || exact)
                     images[i] = table->image();
+                if (exact && images[i])
                     break;
-                }
             }
         }
     }

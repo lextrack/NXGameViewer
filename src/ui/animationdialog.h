@@ -20,6 +20,7 @@ public:
     AnimationDialog(const std::vector<AnimationFile> &found, std::shared_ptr<const Model3D> model, QString folder,
                     QWidget *parent = nullptr);
 
+    void enablePreview(const std::vector<std::shared_ptr<const Image>> &textures);
     std::vector<AnimationFile> selected() const;
 
     static constexpr int kMaxTickedByDefault = 24;

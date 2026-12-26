@@ -3,6 +3,7 @@
 #include "core/storedreader.h"
 #include "models/bfresreader.h"
 #include "archives/decompress.h"
+#include "archives/zstddictionaries.h"
 #include "models/falcommdlreader.h"
 #include "archives/sarcreader.h"
 #include "rage/rageanimation.h"
@@ -22,7 +23,10 @@ constexpr int kMaxCandidates = 256;
 
 QByteArray readSmallFile(const QString &path, QString *error)
 {
-    return readWholeFile(path, kMaxAnimationFileSize, error).value_or(QByteArray());
+    const auto data = readWholeFile(path, kMaxAnimationFileSize, error).value_or(QByteArray());
+    if (needsUnknownZstdDictionary(data))
+        loadZstdDictionariesNear(path);
+    return data;
 }
 
 struct Unpacked

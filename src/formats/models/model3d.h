@@ -46,6 +46,12 @@ struct ModelMaterial
     bool maskedColor = false;
     bool maskAsAlpha = false;
     bool additive = false;
+    int roughnessTexture = -1;
+    int metallicTexture = -1;
+    int occlusionTexture = -1;
+    std::array<float, 3> fallbackColor{-1.f, -1.f, -1.f};
+    float irisScale = 1.f;
+    float maskScale = 1.f;
 };
 
 struct ModelPrimitive
@@ -116,3 +122,4 @@ std::array<float, 3> transformPoint(const Matrix4 &m, const float *p);
 std::array<float, 4> quaternionFromEulerZYX(float x, float y, float z);
 std::array<float, 4> multiplyQuaternions(const std::array<float, 4> &a, const std::array<float, 4> &b);
 std::array<float, 4> normalizedQuaternion(const std::array<float, 4> &q);
+std::array<float, 4> interpolateRotation(const float *a, const float *b, float t);

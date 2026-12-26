@@ -119,6 +119,27 @@ Image completedNormalMap(const Image &image)
     return out;
 }
 
+Image eyeColor(const ModelMaterial &material, const Image &iris, const Image &white, const Image &mask)
+{
+    Image result = white;
+    auto *dst = reinterpret_cast<uchar *>(result.rgba.data());
+    auto sample = [](const Image &map, float u, float v, float scale) {
+        const int x = std::clamp(int(((u - 0.5f) * scale + 0.5f) * float(map.width)), 0, map.width - 1);
+        const int y = std::clamp(int(((v - 0.5f) * scale + 0.5f) * float(map.height)), 0, map.height - 1);
+        return reinterpret_cast<const uchar *>(map.rgba.constData()) + (qsizetype(y) * map.width + x) * 4;
+    };
+    for (int y = 0; y < result.height; ++y) {
+        for (int x = 0; x < result.width; ++x, dst += 4) {
+            const float u = (float(x) + 0.5f) / float(result.width), v = (float(y) + 0.5f) / float(result.height);
+            const auto *color = sample(iris, u, v, material.irisScale);
+            const int alpha = sample(mask, u, v, material.maskScale)[0];
+            for (int k = 0; k < 4; ++k)
+                dst[k] = uchar((dst[k] * (255 - alpha) + color[k] * alpha + 127) / 255);
+        }
+    }
+    return result;
+}
+
 Image doubledImage(const Image &source, bool doubleU, bool mirrorU, bool doubleV, bool mirrorV)
 {
     const int w = source.width, h = source.height;
@@ -195,8 +216,10 @@ QByteArray writeGlb(const Model3D &model, const std::vector<std::shared_ptr<cons
     }
 
     auto usable = [&](int texture) {
-        return texture >= 0 && size_t(texture) < textures.size() && textures[size_t(texture)]
-            && textures[size_t(texture)]->width > 0 && textures[size_t(texture)]->height > 0;
+        return texture >= 0 && size_t(texture) < model.textures.size() && size_t(texture) < textures.size() && textures[size_t(texture)]
+            && textures[size_t(texture)]->width > 0 && textures[size_t(texture)]->height > 0
+            && qint64(textures[size_t(texture)]->width) * textures[size_t(texture)]->height
+                <= textures[size_t(texture)]->rgba.size() / 4;
     };
     auto mirrored = [&](int texture, bool vertical) {
         if (!options.bakeMirroredRepeat || !usable(texture))
@@ -205,19 +228,17 @@ QByteArray writeGlb(const Model3D &model, const std::vector<std::shared_ptr<cons
         return (vertical ? t.wrapV : t.wrapU) == 1;
     };
     std::vector<std::pair<bool, bool>> doubled;
-    for (const ModelMaterial &m : model.materials)
-        doubled.emplace_back(mirrored(m.baseColorTexture, false) || mirrored(m.normalTexture, false),
-                             mirrored(m.baseColorTexture, true) || mirrored(m.normalTexture, true));
+    for (const ModelMaterial &m : model.materials) {
+        bool u = false, v = false;
+        for (int t : {m.baseColorTexture, m.normalTexture, m.roughnessTexture, m.metallicTexture,
+                      m.occlusionTexture, m.emissionTexture}) {
+            u |= mirrored(t, false);
+            v |= mirrored(t, true);
+        }
+        doubled.emplace_back(u, v);
+    }
 
-    std::map<std::tuple<int, bool, bool, bool>, int> textureCache;
-    auto textureIndex = [&](int texture, bool normalMap, bool doubleU, bool doubleV) -> int {
-        if (!usable(texture))
-            return -1;
-        const auto key = std::make_tuple(texture, normalMap, doubleU, doubleV);
-        if (const auto it = textureCache.find(key); it != textureCache.end())
-            return it->second;
-        const ModelTexture &info = model.textures[size_t(texture)];
-        Image image = normalMap ? completedNormalMap(*textures[size_t(texture)]) : *textures[size_t(texture)];
+    auto addImage = [&](Image image, const ModelTexture &info, bool doubleU, bool doubleV) {
         if (doubleU || doubleV)
             image = doubledImage(image, doubleU, info.wrapU == 1, doubleV, info.wrapV == 1);
         const QByteArray png = encodePng(image);
@@ -226,7 +247,48 @@ QByteArray writeGlb(const Model3D &model, const std::vector<std::shared_ptr<cons
         samplers.append(QJsonObject{{"wrapS", doubleU ? wrapMode(0) : wrapMode(info.wrapU)},
                                     {"wrapT", doubleV ? wrapMode(0) : wrapMode(info.wrapV)}});
         gltfTextures.append(QJsonObject{{"source", int(images.size() - 1)}, {"sampler", int(samplers.size() - 1)}});
-        return textureCache.emplace(key, int(gltfTextures.size() - 1)).first->second;
+        return int(gltfTextures.size() - 1);
+    };
+
+    std::map<std::tuple<int, bool, bool, bool>, int> textureCache;
+    auto textureIndex = [&](int texture, bool normalMap, bool doubleU, bool doubleV) -> int {
+        if (!usable(texture))
+            return -1;
+        const auto key = std::make_tuple(texture, normalMap, doubleU, doubleV);
+        if (const auto it = textureCache.find(key); it != textureCache.end())
+            return it->second;
+        const auto &source = *textures[size_t(texture)];
+        const int index = addImage(normalMap ? completedNormalMap(source) : source,
+                                   model.textures[size_t(texture)], doubleU, doubleV);
+        return textureCache.emplace(key, index).first->second;
+    };
+
+    std::map<std::tuple<int, int, bool, bool>, int> surfaceCache;
+    auto surfaceIndex = [&](int rough, int metal, bool doubleU, bool doubleV) {
+        const auto key = std::make_tuple(rough, metal, doubleU, doubleV);
+        if (const auto it = surfaceCache.find(key); it != surfaceCache.end())
+            return it->second;
+        const int reference = usable(rough) ? rough : metal;
+        const auto &source = *textures[size_t(reference)];
+        Image packed{source.width, source.height, QByteArray(source.rgba.size(), char(255))};
+        auto pack = [&](int texture, int channel) {
+            if (!usable(texture))
+                return;
+            const Image &map = *textures[size_t(texture)];
+            char *dst = packed.rgba.data();
+            for (int y = 0; y < packed.height; ++y) {
+                const auto row = qsizetype(y) * map.height / packed.height * map.width;
+                for (int x = 0; x < packed.width; ++x)
+                    dst[(qsizetype(y) * packed.width + x) * 4 + channel]
+                        = map.rgba[(row + qsizetype(x) * map.width / packed.width) * 4];
+            }
+        };
+        pack(rough, 1);
+        pack(metal, 2);
+        ModelTexture info = model.textures[size_t(reference)];
+        info.name += QStringLiteral("_MetallicRoughness");
+        const int index = addImage(std::move(packed), info, doubleU, doubleV);
+        return surfaceCache.emplace(key, index).first->second;
     };
 
     for (size_t materialIndex = 0; materialIndex < model.materials.size(); ++materialIndex) {
@@ -234,8 +296,25 @@ QByteArray writeGlb(const Model3D &model, const std::vector<std::shared_ptr<cons
         const auto [doubleU, doubleV] = doubled[materialIndex];
         QJsonObject pbr{{"metallicFactor", 0.0}, {"roughnessFactor", 1.0}};
         QJsonObject material{{"name", m.name}, {"doubleSided", m.doubleSided}};
-        if (const int t = textureIndex(m.baseColorTexture, false, doubleU, doubleV); t >= 0) {
-            pbr["baseColorTexture"] = QJsonObject{{"index", t}};
+        int colorIndex = -1;
+        if (m.maskedColor && usable(m.baseColorTexture) && usable(m.secondaryColorTexture) && usable(m.maskTexture)) {
+            Image eye = eyeColor(m, *textures[size_t(m.baseColorTexture)], *textures[size_t(m.secondaryColorTexture)],
+                                 *textures[size_t(m.maskTexture)]);
+            colorIndex = addImage(std::move(eye), model.textures[size_t(m.secondaryColorTexture)], doubleU, doubleV);
+        } else if (m.maskAsAlpha && usable(m.baseColorTexture)) {
+            Image shade = *textures[size_t(m.baseColorTexture)];
+            auto *pixel = reinterpret_cast<uchar *>(shade.rgba.data());
+            for (qsizetype i = 0; i + 3 < shade.rgba.size(); i += 4) {
+                pixel[i + 3] = uchar(pixel[i] * 0.7f);
+                pixel[i] = 13;
+                pixel[i + 1] = pixel[i + 2] = 10;
+            }
+            colorIndex = addImage(std::move(shade), model.textures[size_t(m.baseColorTexture)], doubleU, doubleV);
+        } else {
+            colorIndex = textureIndex(m.baseColorTexture, false, doubleU, doubleV);
+        }
+        if (colorIndex >= 0) {
+            pbr["baseColorTexture"] = QJsonObject{{"index", colorIndex}};
             if (m.alphaMode == AlphaMode::Mask) {
                 material["alphaMode"] = "MASK";
                 material["alphaCutoff"] = m.alphaCutoff;
@@ -243,8 +322,31 @@ QByteArray writeGlb(const Model3D &model, const std::vector<std::shared_ptr<cons
                 material["alphaMode"] = "BLEND";
             }
         }
+        if (colorIndex < 0 && m.fallbackColor[0] >= 0)
+            pbr["baseColorFactor"] = QJsonArray{m.fallbackColor[0], m.fallbackColor[1], m.fallbackColor[2], 1.0};
         if (const int t = textureIndex(m.normalTexture, true, doubleU, doubleV); t >= 0)
             material["normalTexture"] = QJsonObject{{"index", t}};
+        if (const int t = textureIndex(m.occlusionTexture, false, doubleU, doubleV); t >= 0)
+            material["occlusionTexture"] = QJsonObject{{"index", t}};
+        if (usable(m.roughnessTexture) || usable(m.metallicTexture)) {
+            const int t = surfaceIndex(m.roughnessTexture, m.metallicTexture, doubleU, doubleV);
+            pbr["metallicRoughnessTexture"] = QJsonObject{{"index", t}};
+            pbr["metallicFactor"] = usable(m.metallicTexture) ? 1.0 : 0.0;
+        }
+        if (const int t = textureIndex(m.emissionTexture, false, doubleU, doubleV); t >= 0) {
+            material["emissiveTexture"] = QJsonObject{{"index", t}};
+            material["emissiveFactor"] = QJsonArray{1.0, 1.0, 1.0};
+            if (m.additive) {
+                Image opacity = *textures[size_t(m.emissionTexture)];
+                auto *pixels = reinterpret_cast<uchar *>(opacity.rgba.data());
+                for (qsizetype i = 0; i + 3 < opacity.rgba.size(); i += 4)
+                    pixels[i + 3] = std::max({pixels[i], pixels[i + 1], pixels[i + 2]});
+                const int mask = addImage(std::move(opacity), model.textures[size_t(m.emissionTexture)], doubleU, doubleV);
+                pbr["baseColorTexture"] = QJsonObject{{"index", mask}};
+                pbr["baseColorFactor"] = QJsonArray{0.0, 0.0, 0.0, 1.0};
+                material["alphaMode"] = "BLEND";
+            }
+        }
         material["pbrMetallicRoughness"] = pbr;
         materials.append(material);
     }
