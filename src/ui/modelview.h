@@ -60,8 +60,12 @@ private:
         int indexCount = 0;
         int edgeCount = 0;
         int texture = -1;
+        int texture2 = -1;
+        int maskTexture = -1;
+        int shadeMode = 0;
         float alphaCutoff = 0.f;
         bool blend = false;
+        bool additive = false;
         bool cullBack = false;
     };
 

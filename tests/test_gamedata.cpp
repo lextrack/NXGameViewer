@@ -471,6 +471,41 @@ private slots:
         }
     }
 
+    void readsVersion7HashMaps()
+    {
+        QByteArray data(0x10, '\0');
+        data.replace(0, 2, "YB");
+        qToLittleEndian(quint16(7), data.data() + 2);
+        qToLittleEndian(quint32(0x10), data.data() + 12);
+        data += char(0x21);
+        data += char(1);
+        data += char(0);
+        data += char(0);
+        auto le32 = [&data](quint32 v) {
+            char b[4];
+            qToLittleEndian(v, b);
+            data.append(b, 4);
+        };
+        auto le64 = [&data](quint64 v) {
+            char b[8];
+            qToLittleEndian(v, b);
+            data.append(b, 8);
+        };
+        le64(0x1122334455667788ull);
+        le32(42);
+        data += char(0xD1);
+        data.append(3, '\0');
+        QString error;
+        const auto json = BymlReader::toJson(data, &error);
+        QVERIFY2(json, qPrintable(error));
+        QCOMPARE(json->toObject()["0x1122334455667788"].toInt(), 42);
+        const auto written = bymlFromJson(*json, data, &error);
+        QVERIFY2(written, qPrintable(error));
+        const auto again = BymlReader::toJson(*written, &error);
+        QVERIFY2(again, qPrintable(error));
+        QCOMPARE(*again, *json);
+    }
+
     void showsBymlAsRows()
     {
         FormatRegistry registry;

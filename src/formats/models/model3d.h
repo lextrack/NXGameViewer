@@ -35,11 +35,17 @@ struct ModelMaterial
 {
     QString name;
     int baseColorTexture = -1;
+    int secondaryColorTexture = -1;
+    int maskTexture = -1;
     int normalTexture = -1;
+    int emissionTexture = -1;
     AlphaMode alphaMode = AlphaMode::Opaque;
     float alphaCutoff = 0.5f;
     bool doubleSided = true;
     bool auxiliary = false;
+    bool maskedColor = false;
+    bool maskAsAlpha = false;
+    bool additive = false;
 };
 
 struct ModelPrimitive

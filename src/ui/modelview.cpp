@@ -39,6 +39,8 @@ const char *kFragmentShader = R"(
 precision mediump float;
 #endif
 uniform sampler2D tex;
+uniform sampler2D tex2;
+uniform sampler2D maskTex;
 uniform bool hasTexture;
 uniform float alphaCutoff;
 uniform bool blend;
@@ -46,6 +48,7 @@ uniform vec3 lightDir;
 uniform vec3 baseColor;
 uniform bool unlit;
 uniform vec3 lineColor;
+uniform int shadeMode;
 varying vec3 vNormal;
 varying vec2 vUv;
 void main()
@@ -54,7 +57,24 @@ void main()
         gl_FragColor = vec4(lineColor, 1.0);
         return;
     }
-    vec4 color = hasTexture ? texture2D(tex, vUv) : vec4(baseColor, 1.0);
+    if (shadeMode == 3) {
+        gl_FragColor = vec4(texture2D(tex, vUv).rgb, 1.0);
+        return;
+    }
+    if (shadeMode == 2) {
+        float shadow = clamp(texture2D(tex, vUv).r, 0.0, 1.0);
+        gl_FragColor = vec4(0.05, 0.04, 0.04, shadow * 0.7);
+        return;
+    }
+    vec4 color;
+    if (shadeMode == 1) {
+        vec4 iris = texture2D(tex, vUv);
+        vec4 sclera = texture2D(tex2, vUv);
+        float mask = clamp(texture2D(maskTex, vUv).r, 0.0, 1.0);
+        color = mix(sclera, iris, mask);
+    } else {
+        color = hasTexture ? texture2D(tex, vUv) : vec4(baseColor, 1.0);
+    }
     if (color.a < alphaCutoff)
         discard;
     float light = 0.45 + 0.55 * abs(dot(normalize(vNormal), lightDir));
@@ -301,18 +321,50 @@ void ModelView::upload()
         d.indexCount = int(prim.indices.size());
         if (prim.material >= 0 && size_t(prim.material) < m_model->materials.size()) {
             const ModelMaterial &material = m_model->materials[size_t(prim.material)];
-            const int t = material.baseColorTexture;
-            if (t >= 0 && size_t(t) < m_textures.size() && m_textures[size_t(t)]) {
-                d.texture = t;
+            auto hasTexture = [this](int t) {
+                return t >= 0 && size_t(t) < m_textures.size() && m_textures[size_t(t)];
+            };
+            int t = material.baseColorTexture;
+            bool skip = false;
+            if (material.maskedColor && hasTexture(t) && hasTexture(material.secondaryColorTexture)
+                && hasTexture(material.maskTexture)) {
+                d.shadeMode = 1;
+                d.texture2 = material.secondaryColorTexture;
+                d.maskTexture = material.maskTexture;
+            } else if (material.maskAsAlpha) {
+                if (hasTexture(t)) {
+                    d.shadeMode = 2;
+                    d.blend = true;
+                } else {
+                    skip = true;
+                }
+            } else if (material.additive) {
+                if (hasTexture(material.emissionTexture)) {
+                    d.shadeMode = 3;
+                    t = material.emissionTexture;
+                    d.blend = true;
+                    d.additive = true;
+                } else {
+                    skip = true;
+                }
+            } else {
                 d.alphaCutoff = material.alphaMode == AlphaMode::Mask ? material.alphaCutoff
                               : material.alphaMode == AlphaMode::Blend ? 0.01f : 0.f;
                 d.blend = material.alphaMode == AlphaMode::Blend;
             }
+            if (hasTexture(t))
+                d.texture = t;
             d.cullBack = !material.doubleSided;
+            if (skip)
+                continue;
         }
         m_draws.push_back(std::move(d));
     }
-    std::stable_sort(m_draws.begin(), m_draws.end(), [](const DrawCall &a, const DrawCall &b) { return !a.blend && b.blend; });
+    std::stable_sort(m_draws.begin(), m_draws.end(), [](const DrawCall &a, const DrawCall &b) {
+        const int pa = a.additive ? 2 : a.blend ? 1 : 0;
+        const int pb = b.additive ? 2 : b.blend ? 1 : 0;
+        return pa < pb;
+    });
 
     const float step = std::pow(10.f, std::floor(std::log10(std::max(m_radius * 0.2f, 1e-4f))));
     const int half = std::min(50, int(std::ceil(m_radius * 1.5f / step)));
@@ -372,7 +424,10 @@ void ModelView::paintGL()
         m_program->setUniformValue("lightDir", (view.inverted().mapVector(QVector3D(0.3f, 0.5f, 0.8f))).normalized());
         m_program->setUniformValue("baseColor", QVector3D(0.78f, 0.74f, 0.68f));
         m_program->setUniformValue("tex", 0);
+        m_program->setUniformValue("tex2", 1);
+        m_program->setUniformValue("maskTex", 2);
         m_program->setUniformValue("unlit", false);
+        m_program->setUniformValue("shadeMode", 0);
         const int position = m_program->attributeLocation("position");
         const int normal = m_program->attributeLocation("normal");
         const int uv = m_program->attributeLocation("uv");
@@ -405,7 +460,10 @@ void ModelView::paintGL()
         for (const DrawCall &d : m_draws) {
             if (d.blend) {
                 glEnable(GL_BLEND);
-                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+                if (d.additive)
+                    glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
+                else
+                    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
                 glDepthMask(GL_FALSE);
             } else {
                 glDisable(GL_BLEND);
@@ -420,10 +478,19 @@ void ModelView::paintGL()
             const bool textured = d.texture >= 0;
             m_program->setUniformValue("hasTexture", textured);
             m_program->setUniformValue("alphaCutoff", d.alphaCutoff);
-            m_program->setUniformValue("blend", d.blend);
+            m_program->setUniformValue("blend", d.blend && !d.additive);
+            m_program->setUniformValue("shadeMode", d.shadeMode);
             if (textured)
                 m_textures[size_t(d.texture)]->bind(0);
+            if (d.texture2 >= 0 && size_t(d.texture2) < m_textures.size() && m_textures[size_t(d.texture2)])
+                m_textures[size_t(d.texture2)]->bind(1);
+            if (d.maskTexture >= 0 && size_t(d.maskTexture) < m_textures.size() && m_textures[size_t(d.maskTexture)])
+                m_textures[size_t(d.maskTexture)]->bind(2);
             glDrawElements(GL_TRIANGLES, d.indexCount, GL_UNSIGNED_INT, nullptr);
+            if (d.maskTexture >= 0 && size_t(d.maskTexture) < m_textures.size() && m_textures[size_t(d.maskTexture)])
+                m_textures[size_t(d.maskTexture)]->release(2);
+            if (d.texture2 >= 0 && size_t(d.texture2) < m_textures.size() && m_textures[size_t(d.texture2)])
+                m_textures[size_t(d.texture2)]->release(1);
             if (textured)
                 m_textures[size_t(d.texture)]->release(0);
         }

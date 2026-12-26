@@ -84,15 +84,18 @@ private:
         }
         case HashDict:
         case HashDictRemap: {
-            const qint64 stride = type == HashDict ? 8 : 12;
+            const qint64 hashSize = type == HashDict ? 4 : 8;
+            const qint64 stride = hashSize + 4;
             need(at + 4, qint64(count) * stride + count);
             const qint64 types = at + 4 + qint64(count) * stride;
             add(path, QStringLiteral("hash dictionary"), QObject::tr("{%1 keys}").arg(count));
             QJsonObject out;
             for (quint32 i = 0; i < count; ++i) {
                 const qint64 e = at + 4 + qint64(i) * stride;
-                const QString name = QStringLiteral("0x%1").arg(QString::number(u32(e), 16).rightJustified(8, u'0'));
-                out.insert(name, value(u8(types + i), e + 4, join(path, name), depth));
+                const quint64 hash = hashSize == 8 ? u64(e) : quint64(u32(e));
+                const QString name = hashSize == 8 ? QStringLiteral("0x%1").arg(hash, 16, 16, QLatin1Char('0'))
+                                                   : QStringLiteral("0x%1").arg(u32(e), 8, 16, QLatin1Char('0'));
+                out.insert(name, value(u8(types + i), e + hashSize, join(path, name), depth));
             }
             return out;
         }

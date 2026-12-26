@@ -38,8 +38,7 @@ struct Node
     quint32 alignment = 0;
     std::vector<Node> items;
     std::vector<QString> keys;
-    std::vector<quint32> hashes;
-    std::vector<quint32> remap;
+    std::vector<quint64> hashes;
 };
 
 class TreeReader : public Bytes
@@ -93,15 +92,14 @@ private:
             break;
         case HashDict:
         case HashDictRemap: {
-            const qint64 stride = n.type == HashDict ? 8 : 12;
+            const qint64 hashSize = n.type == HashDict ? 4 : 8;
+            const qint64 stride = hashSize + 4;
             need(at + 4, qint64(count) * stride + count);
             const qint64 types = at + 4 + qint64(count) * stride;
             for (quint32 i = 0; i < count; ++i) {
                 const qint64 e = at + 4 + qint64(i) * stride;
-                n.hashes.push_back(u32(e));
-                if (n.type == HashDictRemap)
-                    n.remap.push_back(u32(e + 8));
-                n.items.push_back(value(u8(types + i), e + 4, depth));
+                n.hashes.push_back(hashSize == 8 ? u64(e) : quint64(u32(e)));
+                n.items.push_back(value(u8(types + i), e + hashSize, depth));
             }
             break;
         }
@@ -224,14 +222,14 @@ Node infer(const QJsonValue &v, const QString &path, int depth)
     return n;
 }
 
-std::optional<quint32> hashKey(const QString &key)
+std::optional<quint64> hashKey(const QString &key)
 {
     QString digits = key.trimmed();
     if (digits.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
         digits = digits.mid(2);
     bool ok = false;
-    const quint32 hash = digits.toUInt(&ok, 16);
-    return ok && !digits.isEmpty() ? std::optional<quint32>(hash) : std::nullopt;
+    const quint64 hash = digits.toULongLong(&ok, 16);
+    return ok && !digits.isEmpty() && digits.size() <= 16 ? std::optional<quint64>(hash) : std::nullopt;
 }
 
 Node merge(const QJsonValue &v, const Node *schema, const QString &path, int depth)
@@ -277,20 +275,18 @@ Node merge(const QJsonValue &v, const Node *schema, const QString &path, int dep
     case HashDictRemap: {
         if (!v.isObject())
             failAt(path, QObject::tr("should be an object { … }, like in the game's file."));
-        QHash<quint32, size_t> known;
+        QHash<quint64, size_t> known;
         for (size_t i = 0; i < schema->hashes.size(); ++i)
             known.insert(schema->hashes[i], i);
         const QJsonObject o = v.toObject();
         for (auto it = o.begin(); it != o.end(); ++it) {
-            const std::optional<quint32> hash = hashKey(it.key());
-            if (!hash)
+            const std::optional<quint64> hash = hashKey(it.key());
+            if (!hash || (schema->type == HashDict && *hash > 0xFFFFFFFFull))
                 failAt(childPath(path, it.key()), QObject::tr("keys of this table are hashes, written like 0x1234abcd."));
             const auto found = known.constFind(*hash);
             if (found == known.cend() && schema->type == HashDictRemap)
                 failAt(childPath(path, it.key()), QObject::tr("new keys cannot be added to this kind of hash table."));
             n.hashes.push_back(*hash);
-            if (schema->type == HashDictRemap)
-                n.remap.push_back(schema->remap[*found]);
             n.items.push_back(merge(it.value(), found == known.cend() ? nullptr : &schema->items[*found],
                                     childPath(path, it.key()), depth + 1));
         }
@@ -507,23 +503,25 @@ private:
             }
             return quint32(at);
         }
-        const qsizetype stride = n.type == HashDict ? 8 : 12;
+        const qint64 hashSize = n.type == HashDict ? 4 : 8;
+        const qint64 stride = hashSize + 4;
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return n.hashes[a] < n.hashes[b]; });
         for (size_t i = 1; i < count; ++i)
             if (n.hashes[order[i]] == n.hashes[order[i - 1]])
-                failAt(QStringLiteral("0x%1").arg(n.hashes[order[i]], 8, 16, QLatin1Char('0')), QObject::tr("this key appears twice."));
+                failAt(QStringLiteral("0x%1").arg(n.hashes[order[i]], 16, 16, QLatin1Char('0')), QObject::tr("this key appears twice."));
         const qsizetype at = grow(4 + qsizetype(count) * stride + ((qsizetype(count) + 3) & ~qsizetype(3)));
         header(at, n.type, count);
         const qsizetype types = at + 4 + qsizetype(count) * stride;
         for (size_t i = 0; i < count; ++i) {
             const size_t k = order[i];
             const qsizetype e = at + 4 + qsizetype(i) * stride;
-            put32(e, n.hashes[k]);
-            if (n.type == HashDictRemap)
-                put32(e + 8, n.remap[k]);
+            if (hashSize == 8)
+                put64(e, n.hashes[k]);
+            else
+                put32(e, quint32(n.hashes[k]));
             m_out[types + qsizetype(i)] = char(n.items[k].type);
             const quint32 v = value(n.items[k]);
-            put32(e + 4, v);
+            put32(e + hashSize, v);
         }
         return quint32(at);
     }

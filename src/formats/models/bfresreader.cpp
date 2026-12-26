@@ -669,6 +669,8 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
         model.textures.push_back(texture);
         return int(model.textures.size() - 1);
     };
+    const QString lowerName = m.name.toLower();
+    const bool eyeMaterial = lowerName.contains(QStringLiteral("eye"));
     int albedo = pickTexture(m, {"_a0", "_a"}, {"_alb", "albedo", "basecolor", "diffuse", "_col"}, {"albgry"});
     if (albedo < 0)
         albedo = pickTexture(m, {"_albgry0"}, {"alb"});
@@ -682,8 +684,35 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
         if (!data)
             albedo = 0;
     }
+    if (eyeMaterial && lowerName.contains(QStringLiteral("shadow"))) {
+        albedo = pickTexture(m, {"_gn3"}, {});
+        if (albedo < 0 && !m.textures.isEmpty())
+            albedo = 0;
+        out.baseColorTexture = textureIndex(albedo);
+        out.maskAsAlpha = out.baseColorTexture >= 0;
+        out.alphaMode = AlphaMode::Blend;
+        out.doubleSided = true;
+        out.auxiliary = false;
+        return out;
+    }
     out.baseColorTexture = textureIndex(albedo);
+    if (eyeMaterial && albedo >= 0) {
+        const int secondary = pickTexture(m, {"_a1"}, {"sclera"});
+        const int mask = pickTexture(m, {"_gn3"}, {});
+        if (secondary >= 0 && mask >= 0 && secondary != albedo && mask != albedo) {
+            out.secondaryColorTexture = textureIndex(secondary);
+            out.maskTexture = textureIndex(mask);
+            out.maskedColor = out.secondaryColorTexture >= 0 && out.maskTexture >= 0;
+        }
+    }
     out.normalTexture = textureIndex(pickTexture(m, {"_n0", "_n"}, {"_nrm", "normal"}));
+    const int emission = pickTexture(m, {"_e0", "_e"}, {"_emc", "emission", "emissive"});
+    if (emission >= 0)
+        out.emissionTexture = textureIndex(emission);
+    if (out.baseColorTexture < 0 && out.emissionTexture >= 0) {
+        out.additive = true;
+        out.alphaMode = AlphaMode::Blend;
+    }
 
     const QString mode = m.infoText("gsys_render_state_mode").toLower();
     const QString alphaTest = m.infoText("gsys_alpha_test_enable").toLower();

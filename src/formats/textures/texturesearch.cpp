@@ -286,10 +286,9 @@ std::vector<std::shared_ptr<const Image>> loadModelTextures(const Model3D &model
     const QString base = location.isEmpty() ? model.sourcePath : location;
     std::vector<bool> used(model.textures.size(), false);
     for (const ModelMaterial &m : model.materials) {
-        if (m.baseColorTexture >= 0 && size_t(m.baseColorTexture) < used.size())
-            used[size_t(m.baseColorTexture)] = true;
-        if (m.normalTexture >= 0 && size_t(m.normalTexture) < used.size())
-            used[size_t(m.normalTexture)] = true;
+        for (int t : {m.baseColorTexture, m.secondaryColorTexture, m.maskTexture, m.normalTexture, m.emissionTexture})
+            if (t >= 0 && size_t(t) < used.size())
+                used[size_t(t)] = true;
     }
     std::vector<std::shared_ptr<const Image>> images(model.textures.size());
     const QStringList folders = base.isEmpty() ? QStringList()
