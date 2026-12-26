@@ -5,20 +5,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
-#include <QRegularExpression>
 
 #include <algorithm>
 
 namespace {
-
-const QStringList &textSuffixes()
-{
-    static const QStringList suffixes = {
-        "txt", "csv", "tsv", "xml", "ini", "cfg", "conf", "bat", "cmd", "sh", "lua", "log", "md", "html", "htm",
-        "yaml", "yml", "py", "js", "css", "plist", "properties", "srt", "toml", "tab",
-    };
-    return suffixes;
-}
 
 bool isTable(const QString &fileName, QChar *separator)
 {
@@ -102,27 +92,101 @@ QVariant cellValue(const QString &field)
 
 QString visible(QString line)
 {
-    for (QChar &c : line) {
-        if (c.unicode() < 0x20 && c != u'\t')
-            c = QChar(0x2400 + c.unicode());
+    QString expanded;
+    expanded.reserve(line.size());
+    int column = 0;
+    for (QChar c : line) {
+        const ushort u = c.unicode();
+        if (c == u'\t') {
+            const int spaces = 4 - column % 4;
+            expanded += QString(spaces, u' ');
+            column += spaces;
+            continue;
+        }
+        expanded += (u < 0x20 && u != u'\t') ? QChar(0x2400 + u) : c;
+        ++column;
     }
-    return line;
+    return expanded;
+}
+
+QString detectLineEnding(QStringView text)
+{
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        if (text[i] == u'\r')
+            return i + 1 < text.size() && text[i + 1] == u'\n' ? QStringLiteral("\r\n") : QStringLiteral("\r");
+        if (text[i] == u'\n')
+            return QStringLiteral("\n");
+    }
+    return QStringLiteral("\n");
+}
+
+QString normalizedNewlines(QString text)
+{
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(u'\r', u'\n');
+    return text;
+}
+
+QStringList textLines(QStringView text)
+{
+    QStringList lines;
+    qsizetype start = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text[i];
+        if (c != u'\r' && c != u'\n')
+            continue;
+        lines << text.sliced(start, i - start).toString();
+        if (c == u'\r' && i + 1 < text.size() && text[i + 1] == u'\n')
+            ++i;
+        start = i + 1;
+    }
+    lines << text.sliced(start).toString();
+    return lines;
 }
 
 class TextTable : public SimpleTable
 {
 public:
     TextTable(QString name, std::vector<SimpleColumn> columns, std::vector<Row> rows, QByteArray raw,
-              QString fileName, bool lineNumbers)
+              QString fileName, bool lineNumbers, bool monospace, QString language)
         : SimpleTable(std::move(name), std::move(columns), std::move(rows)), m_raw(std::move(raw)),
-          m_fileName(std::move(fileName)), m_lineNumbers(lineNumbers) {}
+          m_fileName(std::move(fileName)), m_lineNumbers(lineNumbers), m_monospace(monospace),
+          m_language(std::move(language)) {}
+
+    void enableEditing(TextEncoding encoding, QByteArray bom, QString lineEnding, QString text)
+    {
+        m_encoding = encoding;
+        m_bom = std::move(bom);
+        m_lineEnding = std::move(lineEnding);
+        m_editableText = std::move(text);
+        m_editable = true;
+    }
 
     QString rowLabel(int row) const override
     {
         return m_lineNumbers ? QString::number(row + 1) : SimpleTable::rowLabel(row);
     }
 
+    bool monospace() const override { return m_monospace; }
+    QString syntaxLanguage() const override { return m_language; }
     bool canChangeTextEncoding() const override { return true; }
+    bool isEditableText() const override { return m_editable; }
+    QString editableText() const override { return m_editableText; }
+
+    std::optional<QByteArray> encodeEditableText(const QString &text, QString *error) const override
+    {
+        if (!m_editable)
+            return std::nullopt;
+        QString body = normalizedNewlines(text);
+        if (m_lineEnding == QLatin1String("\r\n"))
+            body.replace(u'\n', QStringLiteral("\r\n"));
+        else if (m_lineEnding == QLatin1String("\r"))
+            body.replace(u'\n', u'\r');
+        const std::optional<QByteArray> encoded = encodeText(body, m_encoding, error);
+        if (!encoded)
+            return std::nullopt;
+        return m_bom + *encoded;
+    }
 
     std::shared_ptr<const Table> withTextEncoding(TextEncoding encoding) const override
     {
@@ -134,13 +198,20 @@ private:
     QByteArray m_raw;
     QString m_fileName;
     bool m_lineNumbers;
+    bool m_monospace;
+    QString m_language;
+    TextEncoding m_encoding = TextEncoding::Utf8;
+    QByteArray m_bom;
+    QString m_lineEnding = QStringLiteral("\n");
+    QString m_editableText;
+    bool m_editable = false;
 };
 
 }
 
 int TextReader::score(const QString &fileName, QByteArrayView head) const
 {
-    if (textSuffixes().contains(QFileInfo(fileName).suffix().toLower()))
+    if (isTextFileName(fileName))
         return 40;
     return looksLikeText(head) ? 15 : 0;
 }
@@ -188,6 +259,9 @@ std::unique_ptr<Document> TextReader::fromBytes(const QByteArray &data, const QS
     QString encodingInfo = encodingName(detected.encoding);
     if (detected.bomSize > 0)
         encodingInfo += QObject::tr(" with BOM");
+    const QString lineEnding = detectLineEnding(text);
+    const QString editableText = normalizedNewlines(text);
+    const QByteArray bom = QByteArrayView(data).first(detected.bomSize).toByteArray();
 
     std::shared_ptr<TextTable> table;
     QChar separator;
@@ -212,11 +286,12 @@ std::unique_ptr<Document> TextReader::fromBytes(const QByteArray &data, const QS
         }
         const size_t rowCount = rows.size();
         table = std::make_shared<TextTable>(QObject::tr("Table"), std::move(columns), std::move(rows), data, fileName,
-                                            true);
+                                            true, false, QString());
+        table->enableEditing(detected.encoding, bom, lineEnding, editableText);
         table->setDescription(QObject::tr("%1 rows × %2 columns, %3").arg(rowCount).arg(columnCount).arg(encodingInfo));
     } else {
         std::vector<SimpleTable::Row> rows;
-        const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
+        const QStringList lines = textLines(text);
         rows.reserve(size_t(lines.size()));
         for (const QString &line : lines)
             rows.push_back({visible(line)});
@@ -224,7 +299,9 @@ std::unique_ptr<Document> TextReader::fromBytes(const QByteArray &data, const QS
             rows.pop_back();
         const size_t rowCount = rows.size();
         table = std::make_shared<TextTable>(QObject::tr("Text"), std::vector<SimpleColumn>{{QObject::tr("text")}},
-                                            std::move(rows), data, fileName, true);
+                                            std::move(rows), data, fileName, true, true,
+                                            textLanguageForFileName(fileName));
+        table->enableEditing(detected.encoding, bom, lineEnding, editableText);
         table->setDescription(QObject::tr("%1 lines, %2").arg(rowCount).arg(encodingInfo));
     }
 

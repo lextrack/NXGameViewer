@@ -1,6 +1,7 @@
 #include "core/contentkind.h"
 
 #include "archives/decompress.h"
+#include "core/textdecode.h"
 
 #include <QObject>
 
@@ -67,24 +68,33 @@ const Kind *findKind(QByteArrayView head)
     return nullptr;
 }
 
+bool isText(QByteArrayView head, const QString &fileName)
+{
+    return (!fileName.isEmpty() && isTextFileName(fileName)) || looksLikeText(head);
 }
 
-QString describeContent(QByteArrayView head)
+}
+
+QString describeContent(QByteArrayView head, const QString &fileName)
 {
     if (const Compression c = detectCompression(head); c != Compression::None)
         return QObject::tr("%1 compressed").arg(compressionName(c));
     if (const Kind *k = findKind(head))
         return QString::fromLatin1(k->name);
+    if (isText(head, fileName))
+        return QObject::tr("Text file");
     if (head.isEmpty())
         return QObject::tr("empty");
     return QObject::tr("data");
 }
 
-ContentCategory contentCategory(QByteArrayView head)
+ContentCategory contentCategory(QByteArrayView head, const QString &fileName)
 {
     if (detectCompression(head) != Compression::None)
         return ContentCategory::Compressed;
     if (const Kind *k = findKind(head))
         return k->category;
+    if (isText(head, fileName))
+        return ContentCategory::Text;
     return ContentCategory::Other;
 }

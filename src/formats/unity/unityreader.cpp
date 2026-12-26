@@ -1113,7 +1113,8 @@ std::unique_ptr<Document> UnityObjectReader::readBytes(const QByteArray &data, c
                 std::vector<SimpleColumn>{{QObject::tr("name")}, {QObject::tr("size")}, {QObject::tr("type")}},
                 std::vector<SimpleTable::Row>{{name, qint64(script->bytes.size()),
                                                describeContent(QByteArrayView(script->bytes).first(
-                                                   std::min<qsizetype>(script->bytes.size(), 16)))}},
+                                                                   std::min<qsizetype>(script->bytes.size(), 16)),
+                                                               name)}},
                 archive);
             table->setDescription(QObject::tr("Text asset %1").arg(name));
             doc->tables.push_back(std::move(table));

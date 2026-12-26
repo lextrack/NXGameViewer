@@ -1343,7 +1343,8 @@ std::unique_ptr<Document> parse(const QByteArray &data, const QString &path, QSt
             entry.offset = qsizetype(offset);
             entry.size = qsizetype(size);
             rows.push_back({entry.name, qint64(entry.size),
-                            describeContent(QByteArrayView(data).sliced(entry.offset, std::min<qsizetype>(entry.size, 16)))});
+                            describeContent(QByteArrayView(data).sliced(entry.offset, std::min<qsizetype>(entry.size, 16)),
+                                            entry.name)});
             archive->entries.push_back(std::move(entry));
         }
         if (!archive->entries.empty()) {

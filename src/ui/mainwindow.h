@@ -35,6 +35,7 @@ class QTableView;
 class QTreeView;
 class HoverRowDelegate;
 class TableModel;
+class TextView;
 
 class MainWindow : public QMainWindow
 {
@@ -172,6 +173,9 @@ private:
     int audioRow() const;
     void updateInfo();
     QString lastLocation() const;
+    void updateTextAction();
+    bool saveEditedText();
+    void resetTextEditor();
 
     struct LoadResult
     {
@@ -293,6 +297,10 @@ private:
     QComboBox *m_tableBox = nullptr;
     QLineEdit *m_rowFilter = nullptr;
     QTableView *m_table = nullptr;
+    TextView *m_textView = nullptr;
+    QWidget *m_tableControls = nullptr;
+    QAction *m_saveTextAction = nullptr;
+    std::weak_ptr<const Table> m_textSource;
     ImageView *m_imageView = nullptr;
     QSplitter *m_imageSplitter = nullptr;
 

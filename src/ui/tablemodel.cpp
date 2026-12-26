@@ -46,6 +46,8 @@ QVariant TableModel::data(const QModelIndex &index, int role) const
     }
     case SortRole:
         return m_table->sortKey(index.row(), index.column());
+    case SyntaxRole:
+        return m_table->syntaxLanguage();
     case Qt::TextAlignmentRole:
         if (m_table->isNumeric(index.column()))
             return int(Qt::AlignRight | Qt::AlignVCenter);
@@ -53,7 +55,8 @@ QVariant TableModel::data(const QModelIndex &index, int role) const
     case Qt::DecorationRole:
         if (index.column() == 0)
             if (const auto archive = m_table->archive(); archive && size_t(index.row()) < archive->entries.size()) {
-                return contentIcon(contentCategory(archive->entryHead(size_t(index.row()), 16)));
+                const ArchiveEntry &entry = archive->entries[size_t(index.row())];
+                return contentIcon(contentCategory(archive->entryHead(size_t(index.row()), 16), entry.name));
             }
         return {};
     case Qt::FontRole:

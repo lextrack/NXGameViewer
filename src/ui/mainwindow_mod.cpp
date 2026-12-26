@@ -10,6 +10,7 @@
 #include "modhistory.h"
 #include "modmanagerdialog.h"
 #include "newmoddialog.h"
+#include "textview.h"
 
 #include <QDir>
 #include <QFileDialog>
@@ -25,6 +26,8 @@
 #include <QSaveFile>
 #include <QMenu>
 #include <QSettings>
+#include <QTableView>
+#include <QTextDocument>
 #include <QToolButton>
 
 #include <cstring>
@@ -498,6 +501,8 @@ void MainWindow::showModHelp()
            "and transparency) and use <b>Mod → Replace texture with PNG…</b></li>"
            "<li>To change values or messages in a BYML or MSBT file: open it, use <b>Extract → Plain JSON…</b>, edit "
            "the JSON and use <b>Mod → Replace with edited JSON…</b></li>"
+           "<li>To change a text or script file: open it, edit the text in the viewer and use <b>Save changes</b> "
+           "(Ctrl+S).</li>"
            "<li>To change any other file: open it and use <b>Mod → Replace file…</b></li>"
            "<li>Turn the mod on in the emulator (yuzu and similar: Properties → Add-ons; Ryujinx: Manage Mods) "
            "and start the game.</li>"
@@ -711,4 +716,76 @@ void MainWindow::replaceWithEditedJson(const QString &path, const QStringList &e
         showInFileManager(source->target);
     else if (box.clickedButton() == view)
         openLocation(source->target, source->nested, true);
+}
+
+void MainWindow::updateTextAction()
+{
+    if (!m_saveTextAction || !m_textView)
+        return;
+    const bool editing = !m_textView->isHidden() && !m_textView->isReadOnly();
+    m_saveTextAction->setEnabled(editing && m_textView->document()->isModified());
+}
+
+void MainWindow::resetTextEditor()
+{
+    m_textSource.reset();
+    if (m_textView) {
+        m_textView->hide();
+        m_textView->setReadOnly(true);
+        m_textView->clearText();
+    }
+    if (m_table)
+        m_table->show();
+    if (m_tableControls)
+        m_tableControls->show();
+    updateTextAction();
+}
+
+bool MainWindow::saveEditedText()
+{
+    if (!m_textView || m_textView->isHidden() || !m_shownTable || !m_shownTable->isEditableText())
+        return false;
+    const QString title = tr("Save edited text");
+    QString error;
+    const std::optional<QByteArray> encoded = m_shownTable->encodeEditableText(m_textView->toPlainText(), &error);
+    if (!encoded) {
+        QMessageBox::warning(this, title, error);
+        return false;
+    }
+    if (modFolder().isEmpty() && !chooseModFolder())
+        return false;
+    std::optional<ModSource> source = modSource(m_currentPath, m_currentEntries, &error);
+    if (!source) {
+        QMessageBox::warning(this, title, error);
+        return false;
+    }
+    if (!checkModTarget(*source, title))
+        return false;
+    source->target = QDir(modFolder()).filePath(source->gamePath);
+    const QString leafName =
+        decompressedName(QFileInfo(m_currentEntries.isEmpty() ? m_currentPath : m_currentEntries.last()).fileName());
+    const QByteArray contents = *encoded;
+    const std::optional<ModSave> saved = saveToMod(
+        *source, title, [contents](const QByteArray &, QString *) { return std::optional<QByteArray>(contents); },
+        !source->nested.isEmpty(), false);
+    if (!saved)
+        return false;
+    m_textView->document()->setModified(false);
+    updateTextAction();
+    QMessageBox box(QMessageBox::Information, title, tr("Saved %1 in the mod folder.").arg(source->gamePath),
+                    QMessageBox::Ok, this);
+    box.setInformativeText(tr("The edited text of <tt>%1</tt> was saved.").arg(leafName.toHtmlEscaped())
+                           + rebuiltDetail(saved->rebuilt, leafName, saved->resourceSizesHandled) + saved->resourceSizes
+                           + tr("<br><br>Saved as <tt>%1</tt>").arg(QDir::toNativeSeparators(source->target).toHtmlEscaped())
+                           + QStringLiteral("<br><br>") + turnOnHint(modFolder()));
+    QPushButton *show = box.addButton(tr("Show file"), QMessageBox::ActionRole);
+    QPushButton *view = box.addButton(tr("Open it"), QMessageBox::ActionRole);
+    show->setToolTip(tr("Show the saved mod file in your file manager"));
+    view->setToolTip(tr("Open the saved mod file in the viewer to check the change"));
+    box.exec();
+    if (box.clickedButton() == show)
+        showInFileManager(source->target);
+    else if (box.clickedButton() == view)
+        openLocation(source->target, source->nested, true);
+    return true;
 }

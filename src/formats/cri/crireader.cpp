@@ -232,7 +232,7 @@ std::shared_ptr<Table> soundsTable(const QByteArray &awb, const QHash<int, QStri
             name = QStringLiteral("%1_%2%3").arg(base).arg(n).arg(extensionFor(head));
         used.insert(name);
         archive->entries.push_back({name, e.offset, e.size});
-        rows.push_back({name, e.id, qint64(e.size), describeContent(head)});
+        rows.push_back({name, e.id, qint64(e.size), describeContent(head, name)});
     }
     auto table = std::make_shared<ArchiveTable>(
         title,
@@ -299,7 +299,7 @@ std::unique_ptr<Document> utfDocument(const CriUtfTable &utf, const QString &pat
                                        + extensionFor(head);
                     archive->entries.push_back({name, archive->data.size(), bytes.size()});
                     archive->data += bytes;
-                    dataRows.push_back({name, qint64(bytes.size()), describeContent(head)});
+                    dataRows.push_back({name, qint64(bytes.size()), describeContent(head, name)});
                 }
             } else {
                 row.push_back(v);

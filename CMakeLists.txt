@@ -167,6 +167,8 @@ add_library(viewerui STATIC
     src/ui/audioplayer.cpp src/ui/audioplayer.h
     src/ui/videoview.cpp src/ui/videoview.h
     src/ui/tablemodel.cpp src/ui/tablemodel.h
+    src/ui/codesyntax.cpp src/ui/codesyntax.h
+    src/ui/textview.cpp src/ui/textview.h
     src/ui/imageview.cpp src/ui/imageview.h
     src/ui/modelview.cpp src/ui/modelview.h
     src/ui/animationdialog.cpp src/ui/animationdialog.h

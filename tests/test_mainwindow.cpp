@@ -4,6 +4,7 @@
 #include "ui/mainwindow.h"
 #include "ui/contenticons.h"
 #include "ui/tablemodel.h"
+#include "ui/textview.h"
 #include "formats/core/registry.h"
 #include "formats/core/schema.h"
 #include "formats/archives/compress.h"
@@ -460,6 +461,42 @@ private slots:
         QVERIFY(fs);
         QVERIFY(dynamic_cast<const FastIconProvider *>(fs->iconProvider()));
         QCOMPARE(FastIconProvider().type(QFileInfo(m_dir.filePath("items.tbl"))), QString("TBL file"));
+        QCOMPARE(FastIconProvider().icon(QFileInfo("script.lua")).cacheKey(),
+                 contentIcon(ContentCategory::Text).cacheKey());
+    }
+
+    void encodingChoiceDoesNotLeakToTheNextFile()
+    {
+        QTemporaryDir dir;
+        const QString first = dir.filePath("first.txt");
+        const QString second = dir.filePath("second.txt");
+        {
+            QFile f(first);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QStringLiteral("日本語のテキスト").toUtf8());
+        }
+        {
+            QFile f(second);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QStringLiteral("café").toUtf8());
+        }
+        MainWindow w;
+        w.show();
+        QComboBox *encoding = nullptr;
+        for (QComboBox *box : w.findChildren<QComboBox *>())
+            if (box->toolTip().startsWith("How text"))
+                encoding = box;
+        QVERIFY(encoding);
+        auto *table = w.findChild<QTableView *>();
+        QVERIFY(drop(w, first));
+        QTRY_VERIFY(encoding->isEnabled());
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("日本語のテキスト"));
+        encoding->setCurrentIndex(encoding->findText("Windows-1252 (Western)"));
+        QTRY_VERIFY(table->model()->index(0, 0).data().toString() != QStringLiteral("日本語のテキスト"));
+
+        QVERIFY(drop(w, second));
+        QTRY_COMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("café"));
+        QCOMPARE(encoding->currentIndex(), 0);
     }
 
     void searchFindsFilesInClosedFolders()
@@ -892,7 +929,7 @@ private slots:
         };
         QCOMPARE(iconOf("body.bfres"), contentIcon(ContentCategory::Model).cacheKey());
         QCOMPARE(iconOf("inner.sarc"), contentIcon(ContentCategory::Archive).cacheKey());
-        QCOMPARE(iconOf("readme.txt"), contentIcon(ContentCategory::Other).cacheKey());
+        QCOMPARE(iconOf("readme.txt"), contentIcon(ContentCategory::Text).cacheKey());
 
         const QPoint at = table->visualRect(table->model()->index(1, 0)).center();
         QMouseEvent move(QEvent::MouseMove, at, table->viewport()->mapToGlobal(at), Qt::NoButton, Qt::NoButton,
@@ -2097,6 +2134,88 @@ private slots:
 
         QSettings().remove("mods");
         QSettings().remove("newMod");
+    }
+
+    void editedTextIsSavedAsMod()
+    {
+        QSettings().remove("mods");
+        QTemporaryDir emu;
+        const QString romfs = emu.filePath("dump/0100ABCDEF012000/romfs");
+        const QString source = romfs + "/scripts/state_events.lua";
+        QVERIFY(QDir().mkpath(QFileInfo(source).absolutePath()));
+        const QByteArray original("\xEF\xBB\xBF" "local x = 1\r\nreturn x\r\n");
+        {
+            QFile f(source);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(original);
+        }
+        const QString mod = emu.filePath("load/0100ABCDEF012000/Mine/romfs");
+
+        MainWindow w;
+        w.setActiveMod(mod);
+        w.show();
+        QVERIFY(drop(w, source));
+        auto *editor = w.findChild<TextView *>();
+        auto *table = w.findChild<QTableView *>();
+        QVERIFY(editor && table);
+        QTRY_VERIFY(!editor->isHidden());
+        QVERIFY(table->isHidden());
+        QVERIFY(!editor->isReadOnly());
+        QCOMPARE(editor->lineWrapMode(), QPlainTextEdit::WidgetWidth);
+        QCOMPARE(editor->toPlainText(), QStringLiteral("local x = 1\nreturn x\n"));
+        QTextCursor cursor(editor->document()->find(QStringLiteral("return x")));
+        editor->setTextCursor(cursor);
+        QCOMPARE(editor->textCursor().selectedText(), QStringLiteral("return x"));
+
+        QAction *save = nullptr;
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->text() == "Save changes")
+                save = a;
+        QVERIFY(save);
+        QVERIFY(!save->isEnabled());
+        editor->selectAll();
+        editor->insertPlainText(QStringLiteral("local x = 2\nreturn x\n"));
+        QTRY_VERIFY(save->isEnabled());
+
+        QString summary;
+        bool answered = false;
+        QTimer poll;
+        poll.setInterval(20);
+        QEventLoop loop;
+        connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                summary = box->text();
+                answered = true;
+                box->accept();
+                loop.quit();
+            }
+        });
+        poll.start();
+        QTimer::singleShot(0, &loop, [&] { save->trigger(); });
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
+        poll.stop();
+        QVERIFY2(answered, "no save confirmation appeared");
+        QVERIFY2(summary.startsWith("Saved scripts/state_events.lua"), qPrintable(summary));
+
+        const QString savedPath = mod + "/scripts/state_events.lua";
+        QByteArray saved;
+        {
+            QFile f(savedPath);
+            QVERIFY2(f.open(QIODevice::ReadOnly), qPrintable(savedPath));
+            saved = f.readAll();
+        }
+        QCOMPARE(saved, QByteArray("\xEF\xBB\xBF" "local x = 2\r\nreturn x\r\n"));
+        QByteArray unchanged;
+        {
+            QFile f(source);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            unchanged = f.readAll();
+        }
+        QCOMPARE(unchanged, original);
+        QVERIFY(!editor->document()->isModified());
+        QVERIFY(!save->isEnabled());
+        QSettings().remove("mods");
     }
 };
 

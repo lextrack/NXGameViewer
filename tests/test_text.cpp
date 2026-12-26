@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <optional>
 #include <random>
 
 namespace {
@@ -71,6 +72,8 @@ private slots:
         QTest::newRow("utf-16le bom") << QByteArray("\xFF\xFE") + encode(kKorean, "UTF-16LE") << int(TextEncoding::Utf16LE);
         QTest::newRow("utf-16le") << encode(QStringLiteral("Hello world, this is text"), "UTF-16LE") << int(TextEncoding::Utf16LE);
         QTest::newRow("utf-16be") << encode(QStringLiteral("Hello world, this is text"), "UTF-16BE") << int(TextEncoding::Utf16BE);
+        QTest::newRow("utf-16le japanese") << encode(kJapanese, "UTF-16LE") << int(TextEncoding::Utf16LE);
+        QTest::newRow("utf-16be simplified") << encode(kSimplified, "UTF-16BE") << int(TextEncoding::Utf16BE);
         QTest::newRow("shift-jis") << encode(kJapanese, "Shift_JIS") << int(TextEncoding::ShiftJis);
         QTest::newRow("euc-kr") << encode(kKorean, "EUC-KR") << int(TextEncoding::EucKr);
         QTest::newRow("gbk") << encode(kSimplified, "GBK") << int(TextEncoding::Gbk);
@@ -177,6 +180,36 @@ private slots:
         QVERIFY(!TextReader::fromBytes(randomBytes(4096), "data.txt", &error));
         QVERIFY(!looksLikeText(QByteArray("#TBL\x02\0\0\0", 8)));
         QVERIFY(looksLikeText(QStringLiteral("さくらじま").toUtf8()));
+        QVERIFY(looksLikeText(encode(kJapanese, "UTF-16LE")));
+        QVERIFY(looksLikeText(encode(kJapanese, "Shift_JIS")));
+    }
+
+    void scriptsOpenAsMonospaceCode()
+    {
+        const QByteArray code = "local function greet(name)\n\t-- say hi\n\tprint('hi ' .. name)\nend\nreturn greet\n";
+        QString error;
+        const auto doc = TextReader::fromBytes(code, "greet.lua", &error);
+        QVERIFY2(doc, qPrintable(error));
+        const Table &t = *doc->tables.front();
+        QCOMPARE(t.rowCount(), 5);
+        QCOMPARE(t.text(1, 0, DisplayMode::Auto), QString("    -- say hi"));
+        QVERIFY(t.monospace());
+        QCOMPARE(t.syntaxLanguage(), QString("lua"));
+    }
+
+    void editableTextKeepsEncodingAndLineEndings()
+    {
+        QByteArray bytes("\xEF\xBB\xBF");
+        bytes += "uno\r\ndos\r\n";
+        const auto doc = TextReader::fromBytes(bytes, "notes.txt", nullptr);
+        QVERIFY(doc);
+        const Table &t = *doc->tables.front();
+        QVERIFY(t.isEditableText());
+        QCOMPARE(t.editableText(), QString("uno\ndos\n"));
+        QString error;
+        const std::optional<QByteArray> encoded = t.encodeEditableText("uno\nDos\n", &error);
+        QVERIFY2(encoded, qPrintable(error));
+        QCOMPARE(*encoded, QByteArray("\xEF\xBB\xBFuno\r\nDos\r\n"));
     }
 
     void tblTextInShiftJis()

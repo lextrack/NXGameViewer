@@ -10,6 +10,7 @@ class TableModel : public QAbstractTableModel
 
 public:
     static constexpr int SortRole = Qt::UserRole;
+    static constexpr int SyntaxRole = Qt::UserRole + 1;
 
     explicit TableModel(QObject *parent = nullptr);
 

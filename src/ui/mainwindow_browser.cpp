@@ -520,6 +520,11 @@ void MainWindow::showFolder(const QString &folder)
     m_nextPath.reset();
     m_discardLoad = isLoading();
     m_loadingTimer->stop();
+    {
+        const QSignalBlocker blocker(m_encodingBox);
+        m_encodingBox->setCurrentIndex(0);
+    }
+    m_encodingBox->setEnabled(false);
     m_model->clear();
     m_shownTable.reset();
     {

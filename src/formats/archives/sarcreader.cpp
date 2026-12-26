@@ -60,7 +60,8 @@ std::unique_ptr<Document> SarcReader::readBytes(const QByteArray &data, const QS
         entry.offset = node.start;
         entry.size = node.end - node.start;
         rows.push_back({entry.name, qint64(entry.size),
-                        describeContent(QByteArrayView(data).sliced(node.start, std::min<qsizetype>(entry.size, 16)))});
+                        describeContent(QByteArrayView(data).sliced(node.start, std::min<qsizetype>(entry.size, 16)),
+                                        entry.name)});
         archive->entries.push_back(std::move(entry));
     }
 

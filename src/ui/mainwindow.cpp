@@ -13,6 +13,7 @@
 #include "modelview.h"
 #include "videoview.h"
 #include "tablemodel.h"
+#include "textview.h"
 
 #include <QAction>
 #include <QComboBox>
@@ -193,6 +194,12 @@ void MainWindow::setupToolbar()
     m_reloadAction->setToolTip(tr("Read the open file again from disk (F5). It also reloads by itself when another "
                                   "program changes it; the file list always follows changes on disk"));
     m_reloadAction->setEnabled(false);
+    m_saveTextAction = toolbar->addAction(style()->standardIcon(QStyle::SP_DialogSaveButton), tr("Save changes"), this,
+                                          [this] { saveEditedText(); });
+    m_saveTextAction->setShortcut(QKeySequence::Save);
+    m_saveTextAction->setToolTip(tr("Save the edited text in the mod folder (Ctrl+S). The game's own file is never "
+                                    "changed"));
+    m_saveTextAction->setEnabled(false);
     toolbar->addSeparator();
 
     QMenu *fileMenu = menuBar()->addMenu(tr("&File"));
@@ -205,6 +212,7 @@ void MainWindow::setupToolbar()
     extractGameAction->setToolTip(tr("Decrypt your own NSP, XCI, NSZ or XCZ game dumps into exefs and romfs folders (Ctrl+Shift+E)"));
     fileMenu->addSeparator();
     fileMenu->addAction(m_reloadAction);
+    fileMenu->addAction(m_saveTextAction);
     fileMenu->addSeparator();
     QAction *quitAction = fileMenu->addAction(tr("Quit"), this, &QWidget::close);
     quitAction->setShortcut(QKeySequence::Quit);
@@ -515,10 +523,17 @@ void MainWindow::setupViewer()
     m_rowFilter->setToolTip(tr("Shows only the rows that contain this text in any column (not case-sensitive)"));
     m_rowFilter->setClearButtonEnabled(true);
 
+    m_tableControls = new QWidget;
+    auto *tableRow = new QHBoxLayout(m_tableControls);
+    tableRow->setContentsMargins(0, 0, 0, 0);
     auto *topRow = new QHBoxLayout;
-    topRow->addWidget(new QLabel(tr("Table:")));
-    topRow->addWidget(m_tableBox, 1);
-    topRow->addWidget(m_rowFilter, 2);
+    topRow->addWidget(m_tableControls, 1);
+    auto *tableLayoutInner = new QHBoxLayout;
+    tableLayoutInner->setContentsMargins(0, 0, 0, 0);
+    tableLayoutInner->addWidget(new QLabel(tr("Table:")));
+    tableLayoutInner->addWidget(m_tableBox, 1);
+    tableLayoutInner->addWidget(m_rowFilter, 2);
+    tableRow->addLayout(tableLayoutInner);
 
     m_backAction = new QAction(whiteIcon(style()->standardIcon(QStyle::SP_ArrowBack)), tr("Back"), this);
     m_backAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
@@ -573,9 +588,13 @@ void MainWindow::setupViewer()
     m_videoView = new VideoView;
     m_videoView->hide();
     m_imageSplitter->addWidget(m_videoView);
+    m_textView = new TextView;
+    m_textView->hide();
+    connect(m_textView, &QPlainTextEdit::textChanged, this, [this] { updateTextAction(); });
+    m_imageSplitter->addWidget(m_textView);
     m_imageSplitter->addWidget(m_table);
     for (int i = 0; i < m_imageSplitter->count(); ++i)
-        m_imageSplitter->setStretchFactor(i, m_imageSplitter->widget(i) == m_table ? 1 : 3);
+        m_imageSplitter->setStretchFactor(i, m_imageSplitter->widget(i) == m_table || m_imageSplitter->widget(i) == m_textView ? 1 : 3);
     m_imageSplitter->setChildrenCollapsible(false);
     m_imageView->hide();
     tableLayout->addWidget(m_imageSplitter);
@@ -864,6 +883,10 @@ void MainWindow::loadFinished()
     const bool restore = !m_restoreFor.isEmpty() && m_restoreFor == path + u'\n' + result.entries.join(u'\n');
     const int restoreTable = std::exchange(m_restoreTable, -1);
     m_restoreFor.clear();
+    if (!restore && m_encodingBox->currentIndex() != 0) {
+        const QSignalBlocker blocker(m_encodingBox);
+        m_encodingBox->setCurrentIndex(0);
+    }
     m_currentPath = path;
     m_currentEntries = result.entries;
     m_currentFormat = result.format;
@@ -992,6 +1015,7 @@ void MainWindow::updateLocationBar()
 
 void MainWindow::showMessage(const QString &text)
 {
+    resetTextEditor();
     m_exportJsonAction->setEnabled(false);
     m_exportImageAction->setEnabled(false);
     m_replaceTextureAction->setEnabled(false);
@@ -1015,6 +1039,9 @@ void MainWindow::showMessage(const QString &text)
     m_exportWavAction->setEnabled(false);
     m_message->setText(text);
     m_stack->setCurrentIndex(0);
+    m_encodingBox->setEnabled(false);
+    m_encodingBox->setToolTip(tr("How text is decoded in text files and in the hex view. "
+                                 "Open a text file, or choose Format → Hex, to use it."));
     m_info->clear();
     updateExtractAction();
 }
@@ -1055,6 +1082,23 @@ void MainWindow::rebuildShownTable(bool keepView)
                                         : tr("How text is decoded in text files and in the hex view. "
                                              "Open a text file, or choose Format → Hex, to use it."));
     setHoverRow(-1);
+
+    const bool editableText = table && table->isEditableText();
+    if (editableText) {
+        const std::shared_ptr<const Table> previous = m_textSource.lock();
+        m_textView->setReadOnly(false);
+        if (previous.get() != table.get()) {
+            m_textView->showText(table->editableText(), table->syntaxLanguage());
+            m_textSource = table;
+        }
+        m_textView->show();
+        m_table->hide();
+        if (m_tableControls)
+            m_tableControls->hide();
+    } else {
+        resetTextEditor();
+    }
+    updateTextAction();
 
     const bool hasModel = fileTable && fileTable->hasModel();
     const bool showModel = hasModel && m_modelView && !m_modelView->failed();
@@ -1125,8 +1169,10 @@ void MainWindow::rebuildShownTable(bool keepView)
     if (!keepView)
         m_table->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
     m_table->resizeColumnsToContents();
-    for (int c = 0; c < m_model->columnCount(); ++c)
-        m_table->setColumnWidth(c, std::min(m_table->columnWidth(c), 420));
+    for (int c = 0; c < m_model->columnCount(); ++c) {
+        const int widest = table && table->monospace() && table->columnCount() == 1 ? 4000 : 420;
+        m_table->setColumnWidth(c, std::min(m_table->columnWidth(c), widest));
+    }
     const int lastColumn = m_model->columnCount() - 1;
     m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->horizontalHeader()->setStretchLastSection(table && lastColumn >= 0 && !table->isNumeric(lastColumn));

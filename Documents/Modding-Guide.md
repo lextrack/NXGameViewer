@@ -29,6 +29,10 @@ at the same path it has in the game. To undo a change, delete that file from the
 
 To replace a whole file (not only a texture), open it and use **Mod → Replace file…**.
 
+To change text or source-code files (`.txt`, `.lua`, `.fs`, `.json` opened as text…), open the
+file, edit it in the viewer and use **File → Save changes** (Ctrl+S). It is saved in the mod
+folder at the same path, keeping the file's encoding and line endings.
+
 To change values or messages, open a BYML (`.byml`, `.bgyml`) or MSBT file, use
 **Extract → Plain JSON…**, edit the JSON in any text editor, and use
 **Mod → Replace with edited JSON…**. See [Editing data and messages](#editing-data-and-messages).

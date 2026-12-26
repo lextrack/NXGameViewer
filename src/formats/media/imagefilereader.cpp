@@ -1,7 +1,6 @@
 #include "media/imagefilereader.h"
 #include "core/simpletable.h"
 
-#include <QBuffer>
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
@@ -12,10 +11,11 @@
 
 namespace {
 
-bool isContentDetectable(const QByteArray &format)
+bool hasKnownImageMagic(QByteArrayView head)
 {
-    return format == "png" || format == "jpeg" || format == "jpg" || format == "gif" || format == "bmp"
-        || format == "webp";
+    return head.startsWith("\x89PNG\r\n\x1a\n") || head.startsWith("\xFF\xD8\xFF") || head.startsWith("GIF87a")
+        || head.startsWith("GIF89a") || head.startsWith("BM")
+        || (head.size() >= 12 && head.startsWith("RIFF") && head.sliced(8, 4) == "WEBP");
 }
 
 std::shared_ptr<Image> toImage(const QImage &source)
@@ -35,10 +35,7 @@ std::shared_ptr<Image> toImage(const QImage &source)
 
 int ImageFileReader::score(const QString &fileName, QByteArrayView head) const
 {
-    QByteArray bytes = head.toByteArray();
-    QBuffer buffer(&bytes);
-    buffer.open(QIODevice::ReadOnly);
-    if (isContentDetectable(QImageReader::imageFormat(&buffer)))
+    if (hasKnownImageMagic(head))
         return 90;
     const QByteArray suffix = QFileInfo(fileName).suffix().toLower().toLatin1();
     if (!suffix.isEmpty() && QImageReader::supportedImageFormats().contains(suffix))

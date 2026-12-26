@@ -131,6 +131,13 @@ public:
     virtual bool isNumeric(int /*column*/) const { return false; }
     virtual QString rowLabel(int row) const { return QString::number(row); }
     virtual bool monospace() const { return false; }
+    virtual QString syntaxLanguage() const { return {}; }
+    virtual bool isEditableText() const { return false; }
+    virtual QString editableText() const { return {}; }
+    virtual std::optional<QByteArray> encodeEditableText(const QString &, QString * = nullptr) const
+    {
+        return std::nullopt;
+    }
     virtual QString description() const { return {}; }
     virtual bool canExportJson() const { return false; }
     virtual QByteArray exportJson() const { return {}; }

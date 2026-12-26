@@ -1,6 +1,9 @@
 #include "core/textdecode.h"
 
+#include <QFileInfo>
+#include <QObject>
 #include <QStringDecoder>
+#include <QStringEncoder>
 #include <QStringList>
 
 #include <algorithm>
@@ -31,6 +34,16 @@ QStringDecoder makeDecoder(TextEncoding e)
     case TextEncoding::Utf16LE: return QStringDecoder(QStringConverter::Utf16LE, QStringConverter::Flag::Stateless);
     case TextEncoding::Utf16BE: return QStringDecoder(QStringConverter::Utf16BE, QStringConverter::Flag::Stateless);
     default: return QStringDecoder(icuName(e), QStringConverter::Flag::Stateless);
+    }
+}
+
+QStringEncoder makeEncoder(TextEncoding e)
+{
+    switch (e) {
+    case TextEncoding::Utf8: return QStringEncoder(QStringConverter::Utf8, QStringConverter::Flag::Stateless);
+    case TextEncoding::Utf16LE: return QStringEncoder(QStringConverter::Utf16LE, QStringConverter::Flag::Stateless);
+    case TextEncoding::Utf16BE: return QStringEncoder(QStringConverter::Utf16BE, QStringConverter::Flag::Stateless);
+    default: return QStringEncoder(icuName(e), QStringConverter::Flag::Stateless);
     }
 }
 
@@ -343,6 +356,67 @@ const std::vector<TextEncoding> &allTextEncodings()
     return all;
 }
 
+bool isTextFileName(const QString &fileName)
+{
+    static const QStringList suffixes = {
+        "txt",  "text", "csv",  "tsv",  "tab",  "xml",  "ini",  "cfg",   "conf", "toml", "yaml", "yml",
+        "properties", "env", "editorconfig", "log", "md", "markdown", "rst", "tex", "srt", "json", "jsonc", "json5",
+        "lua",  "luau", "py",   "pyw",  "pyi",  "js",   "jsx",  "mjs",   "cjs",  "ts",   "tsx",  "html", "htm",
+        "css",  "scss", "sass", "less", "sql",  "graphql", "gql", "proto", "thrift",
+        "c",    "h",    "cc",   "cpp",  "cxx",  "hpp",  "hxx",  "hh",    "inl",  "cs",   "java", "kt",   "kts",
+        "scala", "go",  "rs",   "rb",   "php",  "pl",   "pm",   "swift", "dart", "vb",   "zig",  "nim",
+        "sh",   "bash", "zsh",  "fish", "ps1",  "bat",  "cmd",  "asm",   "s",    "lisp", "clj",  "ex",   "exs",
+        "erl",  "hrl",  "hs",   "ml",   "fs",   "vs",   "frag", "vert",  "geom", "comp", "glsl", "hlsl", "wgsl",
+        "metal", "vsh", "fsh",  "gsh",  "cmake", "mk",  "pro",  "pri",   "jkr",
+    };
+    const QFileInfo info(fileName);
+    if (suffixes.contains(info.suffix().toLower()))
+        return true;
+    const QString base = info.fileName().toLower();
+    return base == "makefile" || base == "dockerfile" || base == "cmakelists" || base.startsWith("readme")
+        || base.startsWith("license") || base.startsWith("changelog");
+}
+
+QString textLanguageForFileName(const QString &fileName)
+{
+    const QFileInfo info(fileName);
+    const QString suffix = info.suffix().toLower();
+    const QString base = info.fileName().toLower();
+    if (suffix == "lua" || suffix == "luau")
+        return QStringLiteral("lua");
+    if (suffix == "py" || suffix == "pyw" || suffix == "pyi")
+        return QStringLiteral("python");
+    if (suffix == "js" || suffix == "jsx" || suffix == "mjs" || suffix == "cjs" || suffix == "ts" || suffix == "tsx")
+        return QStringLiteral("javascript");
+    if (suffix == "fs" || suffix == "vs" || suffix == "frag" || suffix == "vert" || suffix == "geom"
+        || suffix == "comp" || suffix == "glsl" || suffix == "hlsl" || suffix == "wgsl" || suffix == "metal"
+        || suffix == "vsh" || suffix == "fsh" || suffix == "gsh")
+        return QStringLiteral("shader");
+    if (suffix == "sh" || suffix == "bash" || suffix == "zsh" || suffix == "fish" || suffix == "bat"
+        || suffix == "cmd" || suffix == "ps1" || suffix == "mk" || base == "makefile" || base == "dockerfile")
+        return QStringLiteral("shell");
+    if (suffix == "c" || suffix == "h" || suffix == "cc" || suffix == "cpp" || suffix == "cxx" || suffix == "hpp"
+        || suffix == "hxx" || suffix == "hh" || suffix == "inl" || suffix == "cs" || suffix == "java"
+        || suffix == "kt" || suffix == "kts" || suffix == "scala" || suffix == "go" || suffix == "rs"
+        || suffix == "swift" || suffix == "dart" || suffix == "php" || suffix == "zig" || suffix == "nim"
+        || suffix == "m" || suffix == "mm" || suffix == "vb")
+        return QStringLiteral("clike");
+    if (suffix == "json" || suffix == "jsonc" || suffix == "json5")
+        return QStringLiteral("json");
+    if (suffix == "html" || suffix == "htm" || suffix == "xml" || suffix == "xsd" || suffix == "xsl"
+        || suffix == "xslt" || suffix == "svg" || suffix == "plist")
+        return QStringLiteral("markup");
+    if (suffix == "css" || suffix == "scss" || suffix == "sass" || suffix == "less")
+        return QStringLiteral("css");
+    if (suffix == "ini" || suffix == "cfg" || suffix == "conf" || suffix == "toml" || suffix == "yaml"
+        || suffix == "yml" || suffix == "properties" || suffix == "env" || suffix == "editorconfig"
+        || suffix == "cmake" || suffix == "pro" || suffix == "pri")
+        return QStringLiteral("config");
+    if (suffix == "sql")
+        return QStringLiteral("sql");
+    return {};
+}
+
 QString decodeText(QByteArrayView bytes, TextEncoding encoding, bool *ok)
 {
     QStringDecoder decoder = makeDecoder(encoding);
@@ -356,6 +430,23 @@ QString decodeText(QByteArrayView bytes, TextEncoding encoding, bool *ok)
         *ok = !decoder.hasError() && (encoding == TextEncoding::Utf8 || encoding == TextEncoding::Utf16LE
                                       || encoding == TextEncoding::Utf16BE || !text.contains(QChar::ReplacementCharacter));
     return text;
+}
+
+std::optional<QByteArray> encodeText(const QString &text, TextEncoding encoding, QString *error)
+{
+    QStringEncoder encoder = makeEncoder(encoding);
+    if (!encoder.isValid()) {
+        if (error)
+            *error = QObject::tr("The encoding %1 is not available.").arg(encodingName(encoding));
+        return std::nullopt;
+    }
+    const QByteArray bytes = encoder.encode(text);
+    if (encoder.hasError()) {
+        if (error)
+            *error = QObject::tr("Some characters cannot be saved as %1.").arg(encodingName(encoding));
+        return std::nullopt;
+    }
+    return bytes;
 }
 
 int characterLength(QByteArrayView data, qsizetype pos, TextEncoding encoding)
@@ -373,19 +464,90 @@ QString characterText(QByteArrayView data, qsizetype pos, TextEncoding encoding,
     return QString::fromUcs4(&c, 1);
 }
 
+namespace {
+
+bool looksReadable(const QString &text)
+{
+    qsizetype bad = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const ushort c = text[i].unicode();
+        if (c == QChar::ReplacementCharacter) {
+            if (i + 1 == text.size())
+                continue;
+            ++bad;
+        } else if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f') || c == 0x7F) {
+            ++bad;
+        }
+    }
+    return bad * 50 <= text.size();
+}
+
+bool looksLikeUtf16Text(QByteArrayView sample, TextEncoding encoding, qsizetype *score)
+{
+    if (sample.size() < 8)
+        return false;
+    qsizetype chars = 0, nonAscii = 0, letters = 0, bad = 0;
+    for (qsizetype pos = 0; pos + 1 < sample.size();) {
+        int length = 1;
+        const char32_t c = decodeCharacter(sample, pos, encoding, &length);
+        if (c == kInvalid) {
+            ++bad;
+            pos += std::max(length, 1);
+            continue;
+        }
+        ++chars;
+        if (c < 0x80) {
+            if (isPrintableAscii(c)) {
+                if (isAsciiLetter(c))
+                    ++letters;
+            } else {
+                ++bad;
+            }
+        } else if (fitsScript(encoding, c)) {
+            ++nonAscii;
+        } else {
+            ++bad;
+        }
+        pos += length;
+    }
+    if (chars < 4 || bad * 20 > chars)
+        return false;
+    if (nonAscii >= 2 && nonAscii * 4 >= chars) {
+        *score = chars + nonAscii;
+        return true;
+    }
+    if (letters >= 4 && nonAscii == 0) {
+        *score = letters;
+        return true;
+    }
+    return false;
+}
+
+}
+
 bool looksLikeText(QByteArrayView sample)
 {
-    TextEncoding bom;
-    if (bomSize(sample, &bom) > 0)
-        return true;
-    if (sample.isEmpty() || sample.contains('\0') || !isValidUtf8Prefix(sample))
+    if (sample.isEmpty())
         return false;
-    qsizetype control = 0;
-    for (char c : sample) {
-        if (uchar(c) < 0x20 && c != '\t' && c != '\n' && c != '\r')
-            ++control;
+    TextEncoding bomEncoding;
+    if (const int bom = bomSize(sample, &bomEncoding); bom > 0)
+        return looksReadable(decodeText(sample.sliced(bom), bomEncoding));
+
+    const DetectedEncoding detected = detectTextEncoding(sample);
+    if (detected.encoding == TextEncoding::Utf8) {
+        if (sample.contains('\0') || !isValidUtf8Prefix(sample))
+            return false;
+        qsizetype control = 0;
+        for (char c : sample) {
+            if (uchar(c) < 0x20 && c != '\t' && c != '\n' && c != '\r')
+                ++control;
+        }
+        return control * 50 <= sample.size();
     }
-    return control * 50 <= sample.size();
+    if (sample.contains('\0') && detected.encoding != TextEncoding::Utf16LE
+        && detected.encoding != TextEncoding::Utf16BE)
+        return false;
+    return looksReadable(decodeText(sample, detected.encoding));
 }
 
 DetectedEncoding detectTextEncoding(QByteArrayView text)
@@ -456,6 +618,17 @@ DetectedEncoding detectTextEncoding(QByteArrayView text)
             bestRatio = ratio;
             result.encoding = e;
             result.confident = true;
+        }
+    }
+    if (!result.confident) {
+        qsizetype best = 0;
+        for (TextEncoding e : {TextEncoding::Utf16LE, TextEncoding::Utf16BE}) {
+            qsizetype score = 0;
+            if (looksLikeUtf16Text(sample, e, &score) && score > best) {
+                best = score;
+                result.encoding = e;
+                result.confident = true;
+            }
         }
     }
     if (!result.confident)

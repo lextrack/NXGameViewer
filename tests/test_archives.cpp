@@ -118,7 +118,11 @@ private slots:
         QCOMPARE(contentCategory("MsgStdBn"), ContentCategory::Text);
         QCOMPARE(contentCategory("YB\x04\x00"), ContentCategory::Data);
         QCOMPARE(contentCategory(QByteArray(12, '\x01') + "VSCB"), ContentCategory::Data);
-        QCOMPARE(contentCategory("hello"), ContentCategory::Other);
+        QCOMPARE(contentCategory("hello"), ContentCategory::Text);
+        QCOMPARE(contentCategory(QByteArray("\0\x01", 2), "script.lua"), ContentCategory::Text);
+        QCOMPARE(contentCategory(QByteArray("\0\x01\x02", 3)), ContentCategory::Other);
+        QCOMPARE(describeContent("hello"), QString("Text file"));
+        QCOMPARE(describeContent("data", "notes.txt"), QString("Text file"));
         QCOMPARE(describeContent(QByteArray(12, '\x01') + "VSCB"), QString("BCSV table"));
         QCOMPARE(describeContent("FRES    "), QString("BFRES model"));
     }

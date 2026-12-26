@@ -10,7 +10,10 @@ written to separate folders.
 
 - **Browse** a game folder (or a single file) and see inside archives, even nested ones.
 - **View** textures, 3D models with their textures, play sounds and videos, and read tables,
-  messages and game data.
+  messages, game data, text and source-code files (Lua, Python, C/C++, JavaScript, shaders…) in
+  an editor with line numbers, word wrap and syntax highlighting.
+- **Edit text** and scripts in the viewer and save the result in the mod folder with
+  **Save changes** (Ctrl+S).
 - **Export** to formats any tool can open: PNG, glTF (`.glb`, with animations where the game
   has them), WAV, JSON and CSV. A whole folder can be exported in one go.
 - **Extract games**: unpack your own NSP, XCI, NSZ, XCZ or NUP dumps into `exefs` and `romfs`
@@ -32,7 +35,7 @@ written to separate folders.
 | Video | CRI USM, WebM, MKV, MP4 |
 | Data | BYML/BGYML, MSBT, BCSV, RESTBL, AINB, BFEVFL, ASB, BAEV, terrain (TARB, TSCB), CRI @UTF, .NET BinaryFormatter |
 | Falcom games | TBL, binary JSON, scripts |
-| Other | Fonts (TTF, OTF, BFTTF, BFOTF), JSON, text, and a hex view for anything else |
+| Other | Fonts (TTF, OTF, BFTTF, BFOTF), JSON, text and source code with syntax highlighting, and a hex view for anything else |
 
 ## Download
 
