@@ -124,7 +124,7 @@ void AnimationDialog::addFiles()
 {
     const QStringList paths =
         QFileDialog::getOpenFileNames(this, tr("Add animations"), m_folder,
-                                      tr("Models and animations (*.mdl *.bfres *.zs *.szs *.sarc *.pack *.was);;All files (*)"));
+                                      tr("Models and animations (*.mdl *.bfres *.zst *.zs *.szs *.sarc *.pack *.was);;All files (*)"));
     QStringList rejected;
     for (const QString &path : paths) {
         const std::vector<AnimationFile> files = inspectAnimationFile(path, *m_model);

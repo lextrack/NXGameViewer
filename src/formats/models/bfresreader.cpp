@@ -1,4 +1,5 @@
 #include "models/bfresreader.h"
+#include "models/matbreader.h"
 
 #include "core/storedreader.h"
 #include "textures/bntxreader.h"
@@ -499,6 +500,8 @@ struct Material
     std::array<float, 3> fallbackColor{-1.f, -1.f, -1.f};
     float irisScale = 1.f;
     float maskScale = 1.f;
+    bool tintBaseColor = false;
+    std::array<float, 3> scleraColor{-1.f, -1.f, -1.f};
 
     const RenderInfo *info(const QString &key) const
     {
@@ -702,6 +705,8 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
     out.fallbackColor = m.fallbackColor;
     out.irisScale = m.irisScale;
     out.maskScale = m.maskScale;
+    out.tintBaseColor = m.tintBaseColor;
+    out.scleraColor = m.scleraColor;
     auto textureIndex = [&](int i) -> int {
         if (i < 0)
             return -1;
@@ -729,7 +734,7 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
         const QString name = m.textures.front().toLower();
         const QString sampler = m.samplers.isEmpty() ? QString() : m.samplers.front().toLower();
         static const QStringList notColour = {"_nrm", "normal", "_mix", "_spm", "_spec", "_rgh", "_mtl", "_ao", "_emm", "_msk", "_mask"};
-        static const QStringList notColourSamplers = {"_n0", "_s0", "_e0", "_r0", "_m0", "_o0"};
+        static const QStringList notColourSamplers = {"_n0", "_tnm0", "_s0", "_e0", "_r0", "_m0", "_o0"};
         const bool data = std::any_of(notColour.begin(), notColour.end(), [&](const QString &w) { return name.contains(w); })
                        || notColourSamplers.contains(sampler);
         if (!data)
@@ -756,7 +761,7 @@ ModelMaterial convertMaterial(const Material &m, Model3D &model)
             out.maskedColor = out.secondaryColorTexture >= 0 && out.maskTexture >= 0;
         }
     }
-    out.normalTexture = textureIndex(pickTexture(m, {"_n0", "_n"}, {"_nrm", "normal"}));
+    out.normalTexture = textureIndex(pickTexture(m, {"_n0", "_n", "_tnm0"}, {"_nrm", "normal"}));
     out.roughnessTexture = textureIndex(pickTexture(m, {"_rgh0"}, {"_rgh", "_roughness"}));
     out.metallicTexture = textureIndex(pickTexture(m, {"_mt0", "_mtl0"}, {"_mtl", "_metallic"}));
     out.occlusionTexture = textureIndex(pickTexture(m, {"_ao0"}, {"_ao", "_occlusion"}));
@@ -1283,14 +1288,47 @@ ModelAnimation convertClip(const Clip &clip, const Model3D &model)
     return animation;
 }
 
+void applyMaterials(ModelSource &source, const std::vector<MatbMaterial> &bank)
+{
+    for (Material &m : source.materials) {
+        auto entry = std::find_if(bank.begin(), bank.end(), [&](const auto &b) { return b.name == m.name; });
+        if (entry == bank.end())
+            continue;
+        for (const auto &[key, values] : entry->parameters) {
+            if (values.size() < 3 || (key != "BaseColorMultiplier0" && key != "WhiteEyeColor"))
+                continue;
+            auto &color = key == "WhiteEyeColor" ? m.scleraColor : m.fallbackColor;
+            for (size_t i = 0; i < 3; ++i)
+                color[i] = std::pow(std::min(1.f, std::max(0.f, values[i])), 1.f / 2.2f);
+            if (key == "BaseColorMultiplier0" && entry->group == "Chara")
+                m.tintBaseColor = true;
+        }
+        for (const auto &t : entry->textures) {
+            QString sampler;
+            if (t.slot == 0xee205ba5 || t.slot == 0xe7e483ed)
+                sampler = "_a0";
+            else if (t.slot == 0x26296dd2)
+                sampler = "_n0";
+            else
+                continue;
+            if (t.name.isEmpty() || m.samplers.contains(sampler))
+                continue;
+            m.samplers.resize(m.textures.size());
+            m.wraps.resize(size_t(m.textures.size()));
+            m.textures << t.name;
+            m.samplers << sampler;
+        }
+    }
+}
+
 class ModelTable : public SimpleTable
 {
 public:
     ModelTable(QString name, std::vector<Row> rows, QByteArray data, Header header, int index,
-               std::shared_ptr<const EmbeddedTextures> textures, QString path)
+               std::shared_ptr<const EmbeddedTextures> textures, QString path, std::shared_ptr<const std::vector<MatbMaterial>> bank)
         : SimpleTable(std::move(name), {{QObject::tr("property")}, {QObject::tr("value")}}, std::move(rows)),
           m_data(std::move(data)), m_header(std::move(header)), m_index(index), m_textures(std::move(textures)),
-          m_path(std::move(path))
+          m_path(std::move(path)), m_bank(std::move(bank))
     {
         setImageMaker([this] {
             const std::shared_ptr<const Model3D> m = model();
@@ -1304,7 +1342,12 @@ public:
         std::call_once(m_made, [this] {
             try {
                 const View v(m_data);
-                auto model = buildModel(v, readModel(v, m_header, m_index), m_textures);
+                auto source = readModel(v, m_header, m_index);
+                applyMaterials(source, *m_bank);
+                auto model = buildModel(v, source, m_textures);
+                if (!m_bank->empty())
+                    for (auto &mesh : model->meshes)
+                        mesh.auxiliary = mesh.name.startsWith("SelfShadow__") || mesh.name.startsWith("ShadowModel__");
                 if (QFileInfo(m_path).isAbsolute())
                     model->sourcePath = m_path;
                 m_model = std::move(model);
@@ -1321,6 +1364,7 @@ private:
     int m_index;
     std::shared_ptr<const EmbeddedTextures> m_textures;
     QString m_path;
+    std::shared_ptr<const std::vector<MatbMaterial>> m_bank;
     mutable std::once_flag m_made;
     mutable std::shared_ptr<const Model3D> m_model;
 };
@@ -1348,9 +1392,13 @@ std::unique_ptr<Document> parse(const QByteArray &data, const QString &path, QSt
     auto doc = std::make_unique<Document>();
     const auto textures = findEmbeddedTextures(data);
 
+    auto bank = std::make_shared<std::vector<MatbMaterial>>();
+    if (!path.isEmpty() && !h.models.empty())
+        *bank = MatbReader::companions(path);
     std::vector<SimpleTable::Row> materialRows;
     for (int i = 0; i < h.models.size(); ++i) {
-        const ModelSource source = readModel(v, h, i);
+        auto source = readModel(v, h, i);
+        applyMaterials(source, *bank);
         qint64 vertexTotal = 0, triangles = 0;
         int skinned = 0;
         for (const Shape &s : source.shapes) {
@@ -1380,7 +1428,7 @@ std::unique_ptr<Document> parse(const QByteArray &data, const QString &path, QSt
             {QObject::tr("textures"), textureNames.join(QStringLiteral(", "))},
             {QObject::tr("animations in this file"), int(h.clips.size())},
         };
-        auto table = std::make_shared<ModelTable>(source.name, std::move(rows), data, h, i, textures, path);
+        auto table = std::make_shared<ModelTable>(source.name, std::move(rows), data, h, i, textures, path, bank);
         table->setDescription(QObject::tr("%1: %n bone(s), %2 shapes", nullptr, int(source.skeleton.bones.size()))
                                   .arg(source.name)
                                   .arg(source.shapes.size()));
@@ -1507,23 +1555,18 @@ std::unique_ptr<Document> BfresReader::read(const QString &path, QString *error)
     const std::optional<QByteArray> bytes = readWholeFile(path, kMaxFileSize, error);
     if (!bytes)
         return nullptr;
-    const QByteArray data = *bytes;
-    try {
-        return parse(data, path, error);
-    } catch (const BadOffset &) {
-        if (error)
-            *error = QObject::tr("The BFRES file is damaged or uses a layout this app does not know.");
-    } catch (const std::runtime_error &e) {
-        if (error)
-            *error = QString::fromStdString(e.what());
-    }
-    return nullptr;
+    return readDiskBytes(*bytes, path, error);
 }
 
-std::unique_ptr<Document> BfresReader::readBytes(const QByteArray &data, const QString &fileName, QString *error) const
+std::unique_ptr<Document> BfresReader::readBytes(const QByteArray &data, const QString &, QString *error) const
+{
+    return readDiskBytes(data, {}, error);
+}
+
+std::unique_ptr<Document> BfresReader::readDiskBytes(const QByteArray &data, const QString &path, QString *error) const
 {
     try {
-        return parse(data, fileName, error);
+        return parse(data, path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath(), error);
     } catch (const BadOffset &) {
         if (error)
             *error = QObject::tr("The BFRES file is damaged or uses a layout this app does not know.");

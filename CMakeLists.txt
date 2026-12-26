@@ -71,6 +71,8 @@ add_library(formats STATIC
     src/formats/models/animationsearch.cpp  src/formats/models/animationsearch.h
     src/formats/models/animationpose.cpp  src/formats/models/animationpose.h
     src/formats/models/bfresreader.cpp  src/formats/models/bfresreader.h
+    src/formats/models/matbreader.cpp  src/formats/models/matbreader.h
+    src/formats/models/characterparts.cpp  src/formats/models/characterparts.h
     src/formats/models/falcommdlreader.cpp  src/formats/models/falcommdlreader.h
     src/formats/models/gltfwriter.cpp  src/formats/models/gltfwriter.h
     src/formats/models/meshpreview.cpp  src/formats/models/meshpreview.h

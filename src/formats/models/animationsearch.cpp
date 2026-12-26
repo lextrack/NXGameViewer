@@ -2,6 +2,7 @@
 
 #include "core/storedreader.h"
 #include "models/bfresreader.h"
+#include "models/characterparts.h"
 #include "archives/decompress.h"
 #include "archives/zstddictionaries.h"
 #include "models/falcommdlreader.h"
@@ -167,6 +168,8 @@ std::vector<AnimationFile> findAnimationFiles(const QString &modelPath, const Mo
             if (!candidates.contains(name))
                 candidates << name;
     }
+    if (auto part = CharacterPart::fromPath(modelPath))
+        candidates << part->animations();
     const QString modelName = info.baseName();
     const auto relevance = [&modelName](const QString &name) {
         return name.startsWith(modelName, Qt::CaseInsensitive) ? 0 : name.contains(modelName, Qt::CaseInsensitive) ? 1 : 2;

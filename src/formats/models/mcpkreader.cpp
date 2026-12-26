@@ -88,7 +88,7 @@ void McpkReader::addPreview(Document &doc, const QString &path)
     const auto bytes = decompress(*packed, nullptr);
     if (!bytes || !BfresReader::isBfres(*bytes))
         return;
-    const auto other = BfresReader().readBytes(*bytes, file.absoluteFilePath(), nullptr);
+    const auto other = BfresReader().readDiskBytes(*bytes, file.absoluteFilePath(), nullptr);
     if (!other)
         return;
     for (const auto &table : other->tables) {

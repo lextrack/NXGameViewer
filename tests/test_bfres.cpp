@@ -1,6 +1,8 @@
 #include "models/animationsearch.h"
 #include "models/animationpose.h"
 #include "models/bfresreader.h"
+#include "models/characterparts.h"
+#include "models/matbreader.h"
 #include "models/gltfwriter.h"
 #include "core/registry.h"
 #include "sample_bfres.h"
@@ -41,6 +43,36 @@ QJsonObject glbJson(const QByteArray &glb)
     return QJsonDocument::fromJson(glb.mid(20, length)).object();
 }
 
+QByteArray materialBank(bool extended)
+{
+    samplebfres::Builder w;
+    const int parameter = extended ? 104 : 100;
+    const int texture = parameter + 48;
+    w.reserve(texture + 128 + 20 + (extended ? 36 : 0));
+    w.u32(0, extended ? 0x10002 : 0x10001);
+    w.u32(4, 1);
+    w.magic(8, "Skin");
+    w.b.replace(40, 5, "Chara");
+    w.magic(56, "Face");
+    w.u32(88, 1);
+    w.u32(92, 1);
+    w.u32(96, 1);
+    if (extended)
+        w.u32(100, 1);
+    w.b.replace(parameter, 20, "BaseColorMultiplier0");
+    w.u32(parameter + 32, 3);
+    w.f32(parameter + 36, 1.f);
+    w.f32(parameter + 40, 0.5f);
+    w.f32(parameter + 44, 0.25f);
+    w.u32(texture, 0xee205ba5);
+    w.b.replace(texture + 4, 7, "tex_Alb");
+    w.magic(texture + 128, "mode");
+    w.u32(texture + 144, 2);
+    if (extended)
+        w.magic(texture + 148, "flag");
+    return w.b;
+}
+
 bool near(float a, float b)
 {
     return std::fabs(a - b) < 1e-4f;
@@ -53,6 +85,78 @@ class TestBfres : public QObject
     Q_OBJECT
 
 private slots:
+    void readsMaterialBanks()
+    {
+        FormatRegistry registry;
+        for (bool extended : {false, true}) {
+            const auto bytes = materialBank(extended);
+            auto doc = registry.openBytes(bytes, "asset.matb", nullptr, nullptr);
+            QVERIFY(doc);
+            QCOMPARE(doc->tables.size(), size_t(3));
+            QCOMPARE(doc->tables[1]->text(0, 2, DisplayMode::Auto), QString("tex_Alb"));
+            QCOMPARE(doc->tables[2]->rowCount(), extended ? 3 : 2);
+            QCOMPARE(doc->tables[2]->text(0, 2, DisplayMode::Auto), QString("1, 0.5, 0.25"));
+            QVERIFY(!MatbReader().readBytes(bytes.chopped(1), "asset.matb", nullptr));
+        }
+    }
+
+    void combinesMatchingCharacterParts()
+    {
+        QTemporaryDir dir;
+        QDir root(dir.path());
+        for (const QString &part : QStringList{"CD", "HD", "HR"}) {
+            const QString folder = "Character/" + part + "/037";
+            QVERIFY(root.mkpath(folder));
+            const auto data = samplebfres::make(false, true, {}, (part + "_037").toUtf8(), "Jnt_C_Head");
+            QVERIFY(writeFile(root.filePath(folder + "/" + part + "_037.bfres"), data));
+        }
+        const QString path = root.filePath("Character/CD/037/CD_037.bfres");
+        auto doc = BfresReader().read(path, nullptr);
+        QVERIFY(doc);
+        CharacterPart::addPreview(*doc, path);
+        QCOMPARE(doc->tables.front()->model()->meshes.size(), size_t(1));
+        const auto model = doc->tables.at(1)->model();
+        QVERIFY(model);
+        QCOMPARE(model->meshes.size(), size_t(3));
+        QCOMPARE(model->materials.size(), size_t(3));
+        QCOMPARE(model->primitives.back().material, 2);
+        QCOMPARE(model->meshes.back().joints, std::vector<int>{1});
+        QCOMPARE(model->sourcePath, path);
+    }
+
+    void findsCharacterFilesOnDisk()
+    {
+        QTemporaryDir dir;
+        QDir root(dir.path());
+        QVERIFY(root.mkpath("Character/CD/037"));
+        QVERIFY(root.mkpath("Animation/AE/037F"));
+        QVERIFY(root.mkpath("Animation/AE/038F"));
+        const QString stem = root.filePath("Character/CD/037/CD_037");
+        const auto packed = compressZstd(samplebfres::make(false, true, "tex_Nrm"), 3, false, nullptr);
+        const auto bank = compressZstd(materialBank(true), 3, false, nullptr);
+        QVERIFY(packed && bank);
+        const QString path = stem + ".bfres.zst";
+        QVERIFY(writeFile(path, *packed));
+        QVERIFY(writeFile(stem + ".matb.zst", *bank));
+        QVERIFY(writeFile(root.filePath("Animation/AE/037F/AE_037F_Idle.bfres"), samplebfres::make()));
+        QVERIFY(writeFile(root.filePath("Animation/AE/038F/AE_038F_Idle.bfres"), samplebfres::make()));
+        FormatRegistry registry;
+        auto doc = registry.open(path, nullptr, nullptr);
+        QVERIFY(doc);
+        auto model = modelOf(*doc);
+        QVERIFY(model);
+        QCOMPARE(model->sourcePath, path);
+        const auto &m = model->materials.front();
+        QVERIFY(m.tintBaseColor && m.baseColorTexture >= 0);
+        QCOMPARE(model->textures.at(size_t(m.baseColorTexture)).name, QString("tex_Alb"));
+        const auto clips = findAnimationFiles(path, *model);
+        QCOMPARE(clips.size(), size_t(1));
+        QVERIFY(clips.front().path.endsWith("AE_037F_Idle.bfres"));
+        const auto memory = registry.openBytes(*packed, path, nullptr, nullptr);
+        QVERIFY(memory && modelOf(*memory));
+        QVERIFY(!modelOf(*memory)->materials.front().tintBaseColor);
+    }
+
     void meshPackagePreviewUsesNamedCompanion()
     {
         QTemporaryDir dir;

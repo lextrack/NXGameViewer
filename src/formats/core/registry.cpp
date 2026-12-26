@@ -9,6 +9,7 @@
 #include "data/baevreader.h"
 #include "data/terrainreader.h"
 #include "models/bfresreader.h"
+#include "models/matbreader.h"
 #include "sound/bwavreader.h"
 #include "sound/wavreader.h"
 #include "data/bymlreader.h"
@@ -62,6 +63,7 @@ FormatRegistry::FormatRegistry(std::vector<std::unique_ptr<FormatReader>> extraR
     m_readers.push_back(std::make_unique<BntxReader>());
     m_readers.push_back(std::make_unique<DdsReader>());
     m_readers.push_back(std::make_unique<BfresReader>());
+    m_readers.push_back(std::make_unique<MatbReader>());
     m_readers.push_back(std::make_unique<BymlReader>());
     m_readers.push_back(std::make_unique<MsbtReader>());
     m_readers.push_back(std::make_unique<BcsvReader>());
@@ -218,7 +220,7 @@ std::unique_ptr<Document> FormatRegistry::open(const QString &path, const Format
 {
     bool compressed = false;
     if (const std::optional<QByteArray> bytes = compressedFileBytes(path, &compressed, error); compressed)
-        return bytes ? openBytes(*bytes, QFileInfo(path).fileName(), usedReader, error) : nullptr;
+        return bytes ? openBuffer(*bytes, QFileInfo(path).fileName(), usedReader, error, path) : nullptr;
     QStringList errors;
     for (const FormatReader *reader : candidates(path)) {
         QString e;
@@ -239,8 +241,23 @@ std::unique_ptr<Document> FormatRegistry::readWith(const FormatReader &reader, c
     return guarded([&](QString *e) { return reader.read(path, e); }, error);
 }
 
+static std::unique_ptr<Document> readBuffer(const FormatReader &reader, const UnwrappedData &data,
+                                            const QString &path, QString *error)
+{
+    if (!path.isEmpty())
+        if (auto bfres = dynamic_cast<const BfresReader *>(&reader))
+            return bfres->readDiskBytes(data.bytes, path, error);
+    return reader.readBytes(data.bytes, data.name, error);
+}
+
 std::unique_ptr<Document> FormatRegistry::openBytes(const QByteArray &data, const QString &fileName,
                                                     const FormatReader **usedReader, QString *error) const
+{
+    return openBuffer(data, fileName, usedReader, error, {});
+}
+
+std::unique_ptr<Document> FormatRegistry::openBuffer(const QByteArray &data, const QString &fileName,
+                                                     const FormatReader **usedReader, QString *error, const QString &path) const
 {
     const std::optional<UnwrappedData> unwrapped = unwrapCompression(data, fileName, error);
     if (!unwrapped)
@@ -252,7 +269,7 @@ std::unique_ptr<Document> FormatRegistry::openBytes(const QByteArray &data, cons
     QStringList errors;
     for (const FormatReader *reader : scored(unwrapped->name, headOf(unwrapped->bytes), true)) {
         QString e;
-        if (auto doc = guarded([&](QString *inner) { return reader->readBytes(unwrapped->bytes, unwrapped->name, inner); },
+        if (auto doc = guarded([&](QString *inner) { return readBuffer(*reader, *unwrapped, path, inner); },
                                &e)) {
             if (usedReader)
                 *usedReader = reader;
@@ -269,6 +286,12 @@ std::unique_ptr<Document> FormatRegistry::openBytes(const QByteArray &data, cons
 std::unique_ptr<Document> FormatRegistry::openBytesWith(const FormatReader &reader, const QByteArray &data,
                                                         const QString &fileName, QString *error)
 {
+    return openBufferWith(reader, data, fileName, error, {});
+}
+
+std::unique_ptr<Document> FormatRegistry::openBufferWith(const FormatReader &reader, const QByteArray &data,
+                                                         const QString &fileName, QString *error, const QString &path)
+{
     if (!reader.readsBytes()) {
         if (error)
             *error = QObject::tr("%1 can only read files on disk, not files inside archives.").arg(reader.name());
@@ -279,7 +302,7 @@ std::unique_ptr<Document> FormatRegistry::openBytesWith(const FormatReader &read
         [&reader](const QByteArray &bytes, const QString &name) { return reader.score(name, headOf(bytes)) > 0; });
     if (!unwrapped)
         return nullptr;
-    return guarded([&](QString *e) { return reader.readBytes(unwrapped->bytes, unwrapped->name, e); }, error);
+    return guarded([&](QString *e) { return readBuffer(reader, *unwrapped, path, e); }, error);
 }
 
 std::unique_ptr<Document> FormatRegistry::openWith(const FormatReader &reader, const QString &path, QString *error)
@@ -290,7 +313,7 @@ std::unique_ptr<Document> FormatRegistry::openWith(const FormatReader &reader, c
     const std::optional<QByteArray> bytes = compressedFileBytes(path, &compressed, error);
     if (!compressed)
         return readWith(reader, path, error);
-    return bytes ? openBytesWith(reader, *bytes, QFileInfo(path).fileName(), error) : nullptr;
+    return bytes ? openBufferWith(reader, *bytes, QFileInfo(path).fileName(), error, path) : nullptr;
 }
 
 std::vector<const FormatReader *> FormatRegistry::storedReaders(const QString &fileName, QByteArrayView head) const

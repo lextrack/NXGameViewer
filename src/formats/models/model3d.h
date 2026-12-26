@@ -52,6 +52,8 @@ struct ModelMaterial
     std::array<float, 3> fallbackColor{-1.f, -1.f, -1.f};
     float irisScale = 1.f;
     float maskScale = 1.f;
+    bool tintBaseColor = false;
+    std::array<float, 3> scleraColor{-1.f, -1.f, -1.f};
 };
 
 struct ModelPrimitive

@@ -29,7 +29,7 @@ void setPixel(uchar *out, int width, int x, int y, Rgba c)
 
 quint8 unitToByte(float v)
 {
-    return quint8(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+    return quint8(std::min(1.f, std::max(0.f, v)) * 255.0f + 0.5f);
 }
 
 float halfAt(const uchar *p)
@@ -294,6 +294,13 @@ Rgba decodeUncompressed(PixelFormat format, const uchar *p)
         const quint8 v = quint8((le16(p) * 255u + 32767u) / 65535u);
         return {v, v, v, 255};
     }
+    case PixelFormat::RG16F:
+        return {unitToByte(halfAt(p)), unitToByte(halfAt(p + 2)), 0, 255};
+    case PixelFormat::R11G11B10F: {
+        const quint32 v = le32(p);
+        auto channel = [](quint16 bits) { return unitToByte(float(std::bit_cast<qfloat16>(bits))); };
+        return {channel((v & 2047) << 4), channel(((v >> 11) & 2047) << 4), channel((v >> 22) << 5), 255};
+    }
     case PixelFormat::RGBA16F:
         return {unitToByte(halfAt(p)), unitToByte(halfAt(p + 2)), unitToByte(halfAt(p + 4)), unitToByte(halfAt(p + 6))};
     default: return {};
@@ -369,6 +376,8 @@ QString pixelFormatName(PixelFormat format)
     case PixelFormat::RGB5A1: return QStringLiteral("RGB5A1");
     case PixelFormat::RGB10A2: return QStringLiteral("RGB10A2");
     case PixelFormat::R16: return QStringLiteral("R16");
+    case PixelFormat::RG16F: return QStringLiteral("RG16 float");
+    case PixelFormat::R11G11B10F: return QStringLiteral("R11G11B10 float");
     case PixelFormat::RGBA16F: return QStringLiteral("RGBA16 float");
     case PixelFormat::BC1: return QStringLiteral("BC1 (DXT1)");
     case PixelFormat::BC2: return QStringLiteral("BC2 (DXT3)");

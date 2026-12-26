@@ -6,6 +6,8 @@
 #include "formats/data/bymlreader.h"
 #include "formats/data/msbtreader.h"
 #include "formats/models/mcpkreader.h"
+#include "formats/models/characterparts.h"
+#include "formats/models/bfresreader.h"
 #include "formats/switchfs/nsoreader.h"
 #include "formats/switchfs/switchpackagereader.h"
 #include "modhistory.h"
@@ -812,6 +814,8 @@ void MainWindow::startNextLoad()
                 result.format = initial->name();
             if (entries.isEmpty() && document && dynamic_cast<const McpkReader *>(initial))
                 McpkReader::addPreview(*document, path);
+            if (entries.isEmpty() && document && dynamic_cast<const BfresReader *>(initial))
+                CharacterPart::addPreview(*document, path);
             result.document = std::move(document);
             auto enter = [&](const std::shared_ptr<const Archive> &archive, int index, const FormatReader *with) {
                 const ArchiveEntry &entry = archive->entries[size_t(index)];

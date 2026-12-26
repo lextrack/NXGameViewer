@@ -18,6 +18,8 @@ enum class PixelFormat {
     RGB5A1,
     RGB10A2,
     R16,
+    RG16F,
+    R11G11B10F,
     RGBA16F,
     BC1,      // 4×4 blocks of 8 bytes (DXT1)
     BC2,      // 16 bytes (DXT3)

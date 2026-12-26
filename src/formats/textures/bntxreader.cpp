@@ -48,6 +48,9 @@ std::optional<PixelFormat> bntxPixelFormat(quint32 format)
     case 0x0A: return PixelFormat::R16;
     case 0x0B: return PixelFormat::RGBA8;
     case 0x0C: return PixelFormat::BGRA8;
+    case 0x0E: return variant == 0x01 ? std::optional(PixelFormat::RGB10A2) : std::nullopt;
+    case 0x0F: return variant == 0x05 ? std::optional(PixelFormat::R11G11B10F) : std::nullopt;
+    case 0x12: return variant == 0x05 ? std::optional(PixelFormat::RG16F) : std::nullopt;
     case 0x15: return variant == 0x05 ? std::optional(PixelFormat::RGBA16F) : std::nullopt;
     case 0x1A: return PixelFormat::BC1;
     case 0x1B: return PixelFormat::BC2;

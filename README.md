@@ -28,7 +28,7 @@ written to separate folders.
 | Game dumps | NSP, XCI, NSZ, XCZ, NUP |
 | Switch executables | NSO (segments, LZ4, ZBIC and integrity checks), NPDM (process metadata, services and sections) |
 | Textures | BNTX, XTX, DDS, RAGE texture dictionaries, Unity textures; PNG, JPEG and other common images |
-| Models | BFRES, MCPK metadata and companion previews, Falcom MDL, RAGE models and animations, Unity meshes |
+| Models | BFRES, MATB materials, MCPK metadata and companion previews, Falcom MDL, RAGE models and animations, Unity meshes |
 | Sound | BWAV, BARS, Nintendo Opus, Falcom nxopus, RAGE AWC; WAV, MP3, OGG, FLAC |
 | Video | CRI USM, WebM, MKV, MP4 |
 | Data | BYML/BGYML, MSBT, BCSV, RESTBL, AINB, BFEVFL, ASB, BAEV, terrain (TARB, TSCB), CRI @UTF, .NET BinaryFormatter |
@@ -39,6 +39,13 @@ For BFRES models, open **Model with animations (.glb)…**, select a clip and ch
 to play, pause or scrub through a skeletal animation. The preview requires OpenGL. Checkboxes
 control which clips are exported. The viewer and GLB export use normal, occlusion, roughness,
 metallic and emission maps when available. Game-specific shader effects are approximations.
+
+For Fire Emblem: Fortune’s Weave, keep the extracted folder structure. Open a body such as
+`Character/CD/037/CD_037.bfres.zst` and select **Character 037** to preview matching head and
+hair parts when available. Hair follows the head rigidly. Accessories are separate. The viewer
+checks matching AF, AE and AB animation files against the skeleton. It reads adjacent MATB
+materials and shared character textures from disk. Open a `.matb` or `.matb.zst` directly
+to inspect the material, texture and parameter tables.
 
 When opening a `.bfres.mc` file from disk, the viewer shows MCPK metadata. If the same folder
 contains a matching `.bfres.zs` model, choose **Preview from** in the table selector to view

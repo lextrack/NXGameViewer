@@ -30,6 +30,10 @@ public:
                                                    const QString &fileName, QString *error);
 
 private:
+    std::unique_ptr<Document> openBuffer(const QByteArray &data, const QString &fileName,
+                                         const FormatReader **usedReader, QString *error, const QString &path) const;
+    static std::unique_ptr<Document> openBufferWith(const FormatReader &reader, const QByteArray &data,
+                                                    const QString &fileName, QString *error, const QString &path);
     std::vector<const FormatReader *> scored(const QString &fileName, QByteArrayView head, bool bytesOnly) const;
     std::vector<const FormatReader *> storedReaders(const QString &fileName, QByteArrayView head) const;
 

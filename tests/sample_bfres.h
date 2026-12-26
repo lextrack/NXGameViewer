@@ -57,7 +57,8 @@ public:
     }
 };
 
-inline QByteArray make(bool withClip = true, bool withTexture = true, const QByteArray &onlyTexture = {})
+inline QByteArray make(bool withClip = true, bool withTexture = true, const QByteArray &onlyTexture = {},
+                       const QByteArray &modelLabel = "Body", const QByteArray &armLabel = "Arm")
 {
     Builder w;
     w.reserve(0x100);
@@ -67,7 +68,7 @@ inline QByteArray make(bool withClip = true, bool withTexture = true, const QByt
     w.u8(0x0D, 0xFE);
     w.u32(0x20, quint32(w.str("sample")));
 
-    const qsizetype rootName = w.str("Root"), armName = w.str("Arm");
+    const qsizetype rootName = w.str("Root"), armName = w.str(armLabel);
     const qsizetype bones = w.reserve(0x60 * 2);
     auto bone = [&](int i, qsizetype name, int parent, float tx, float ty, float tz, float rz) {
         const qsizetype at = bones + i * 0x60;
@@ -163,7 +164,7 @@ inline QByteArray make(bool withClip = true, bool withTexture = true, const QByt
     w.u8(material + 0x9C, single ? 1 : 2);
     w.u8(material + 0x9D, single ? 1 : 2);
 
-    const qsizetype modelName = w.str("Body");
+    const qsizetype modelName = w.str(modelLabel);
     const qsizetype model = w.reserve(0x78);
     w.magic(model, "FMDL");
     w.u64(model + 0x08, quint64(modelName));
@@ -175,7 +176,7 @@ inline QByteArray make(bool withClip = true, bool withTexture = true, const QByt
     w.u16(model + 0x6A, 1);
     w.u16(model + 0x6C, 1);
     w.u64(0x28, quint64(model));
-    w.u64(0x30, quint64(w.dict({"Body"})));
+    w.u64(0x30, quint64(w.dict({modelLabel})));
 
     if (withClip) {
         const qsizetype base = w.reserve(40);

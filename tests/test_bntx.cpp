@@ -70,6 +70,26 @@ class TestBntx : public QObject
     Q_OBJECT
 
 private slots:
+    void readsPackedAndFloatTextures()
+    {
+        auto rg = rgbaTexture("rg", gradient(8, 8));
+        rg.format = 0x1205;
+        rg.linear = QByteArray::fromHex("0038003c").repeated(64);
+        auto rgb = rgbaTexture("rgb", gradient(8, 8));
+        rgb.format = 0x0F05;
+        rgb.linear = QByteArray::fromHex("c0031c68").repeated(64);
+        auto packed = rgbaTexture("packed", gradient(8, 8));
+        packed.format = 0x0E01;
+        packed.linear = QByteArray::fromHex("ff030880").repeated(64);
+        QString error;
+        auto doc = BntxReader().readBytes(samplebntx::make({rg, rgb, packed}), "float.bntx", &error);
+        QVERIFY2(doc, qPrintable(error));
+        QVERIFY(imageOf(*doc, 0) && imageOf(*doc, 1) && imageOf(*doc, 2));
+        QCOMPARE(imageOf(*doc, 2)->rgba, QByteArray::fromHex("ff8000aa").repeated(64));
+        QCOMPARE(imageOf(*doc, 0)->rgba, QByteArray::fromHex("80ff00ff").repeated(64));
+        QCOMPARE(imageOf(*doc, 1)->rgba, QByteArray::fromHex("ff8040ff").repeated(64));
+    }
+
     void readsTexturesAndAppliesChannels()
     {
         const Image colours = gradient(16, 8);

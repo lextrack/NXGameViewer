@@ -1,6 +1,7 @@
 #include "textures/texturesearch.h"
 
 #include "archives/decompress.h"
+#include "models/characterparts.h"
 
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -63,7 +65,7 @@ QString findIn(const QStringList &folders, const QString &textureName)
 {
     if (textureName.isEmpty() || textureName.contains(u'/') || textureName.contains(u'\\'))
         return {};
-    static const QStringList extensions = {"xtx", "png", "dds", "tga", "bmp", "jpg", "bntx", "bntx.zs"};
+    static const QStringList extensions = {"xtx", "png", "dds", "tga", "bmp", "jpg", "bntx", "bntx.zs", "bntx.zst"};
     for (const QString &folder : folders) {
         for (const QString &ext : extensions) {
             const QString candidate = folder + u'/' + textureName + u'.' + ext;
@@ -332,10 +334,44 @@ std::vector<std::shared_ptr<const Image>> loadModelTextures(const Model3D &model
     for (size_t i = 0; i < images.size(); ++i)
         if (used[i] && !images[i])
             unresolved.push_back(i);
+    if (auto part = CharacterPart::fromPath(base); part && !unresolved.empty()) {
+        for (const auto &archive : {"character_default", "common_default"}) {
+            const QString path = part->root.filePath(QStringLiteral("Graphics/Textures/%1.bntx.zst").arg(archive));
+            const auto doc = cachedDocument(cache, "file:" + path, [&] {
+                return std::shared_ptr<const Document>(registry.open(path, nullptr, nullptr));
+            });
+            if (doc && takeFrom(*doc, model, unresolved, images)) {
+                unresolved.clear();
+                break;
+            }
+        }
+    }
     if (!unresolved.empty() && !base.isEmpty())
         findInSiblingArchives(base, model, registry, unresolved, images);
     if (std::any_of(unresolved.begin(), unresolved.end(), [&images](size_t i) { return !images[i]; }))
         findInSharedArchives(base, container, model, registry, unresolved, images, cache);
+    QSet<int> tinted;
+    for (const auto &material : model.materials) {
+        const int index = material.baseColorTexture;
+        if (!material.tintBaseColor || size_t(index) >= images.size() || !images[size_t(index)] || tinted.contains(index))
+            continue;
+        tinted.insert(index);
+        auto image = std::make_shared<Image>(*images[size_t(index)]);
+        auto *pixels = reinterpret_cast<uchar *>(image->rgba.data());
+        for (qsizetype i = 0; i + 3 < image->rgba.size(); i += 4) {
+            const float highlight = pixels[i] / 255.f;
+            const float white = pixels[i + 1] / 255.f;
+            for (int c = 0; c < 3; ++c) {
+                float value = material.fallbackColor[c] * pixels[i + c];
+                if (material.scleraColor[0] >= 0) {
+                    const float iris = material.fallbackColor[c] * pixels[i + 2];
+                    value = std::lerp(std::lerp(iris, 255.f * material.scleraColor[c], white), 255.f, highlight);
+                }
+                pixels[i + c] = uchar(std::clamp(value, 0.f, 255.f) + 0.5f);
+            }
+        }
+        images[size_t(index)] = std::move(image);
+    }
     if (missing)
         for (size_t i : unresolved)
             if (!images[i])
